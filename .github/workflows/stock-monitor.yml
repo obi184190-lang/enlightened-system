@@ -14,17 +14,16 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
   stock-monitor:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
@@ -60,9 +59,15 @@ jobs:
 
   keepalive:
     # 防止 60 天無 commit 被 GitHub 自動停用排程
-    if: github.event_name == 'schedule'
+    # 改用 GitHub 內建 API 重新啟用本 workflow（重設 60 天計時），不再依賴已被封鎖的第三方 action
+    # 只在每天第一個排程（台北 09:15）執行一次即可
+    if: github.event_name == 'schedule' && github.event.schedule == '7 1 * * 1-5'
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - uses: gautamkrishnar/keepalive-workflow@v2
+      - name: Re-enable workflow to reset 60-day timer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # 檔名寫在路徑裡；若改檔名，這裡要一起改
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/stock-monitor.yml/enable"
