@@ -172,11 +172,13 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
 
 # main() 執行後的 Supabase 寫入統計，供結尾判斷是否要讓 workflow 失敗
 SUPABASE_STATS = {'ok': 0}
+# 有 URL 且至少有一把金鑰才算有設定（寫入時優先用 service_role）
+SUPABASE_CONFIGURED = bool(SUPABASE_URL and (SUPABASE_SERVICE_ROLE_KEY or SUPABASE_ANON_KEY))
 
 
 def save_to_supabase(data: Dict) -> bool:
     """儲存到 Supabase"""
-    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+    if not SUPABASE_CONFIGURED:
         print("⚠️ Supabase 未配置")
         return False
 
@@ -194,7 +196,13 @@ def save_to_supabase(data: Dict) -> bool:
         else:
             # 印出 PostgREST 錯誤內容（不含金鑰），才分得出是金鑰失效、RLS 擋下還是欄位不符
             key_type = 'service_role' if SUPABASE_SERVICE_ROLE_KEY else 'anon'
-            body = (response.text or '').strip().replace('\n', ' ')[:300]
+            # 只印 code / message，不印 details（可能含整筆寫入值）
+            try:
+                err = response.json()
+                body = f"{err.get('code', '')} {err.get('message', '')}".strip()
+            except ValueError:
+                body = (response.text or '').strip().replace('\n', ' ')
+            body = body[:300]
             print(f"⚠️ Supabase 寫入失敗: {response.status_code} (key={key_type}) {body}")
             return False
 
@@ -463,6 +471,12 @@ if __name__ == '__main__':
 
     # Supabase 有設定、卻一筆都沒寫進去（專案暫停、金鑰失效、RLS 擋下…）→ 讓 workflow 失敗觸發告警
     # （舊版只印警告、job 仍顯示成功，導致 11/25 起寫入全數失敗卻沒人發現）
-    if SUPABASE_URL and SUPABASE_ANON_KEY and SUPABASE_STATS['ok'] == 0:
+    if SUPABASE_URL and not SUPABASE_CONFIGURED:
+        print("❌ 有 SUPABASE_URL 但沒有任何金鑰，標記為失敗")
+        sys.exit(1)
+    if SUPABASE_CONFIGURED and SUPABASE_STATS['ok'] == 0:
         print("❌ Supabase 寫入全數失敗，標記為失敗")
         sys.exit(1)
+    # 部分失敗（例如單次網路抖動）不讓 job 失敗，只在 run 頁面顯示警告
+    if SUPABASE_CONFIGURED and SUPABASE_STATS['ok'] < len(results):
+        print(f"::warning::Supabase 部分寫入失敗：{SUPABASE_STATS['ok']}/{len(results)}")
