@@ -192,7 +192,7 @@ def save_to_supabase(data: Dict) -> bool:
         if response.status_code in [200, 201]:
             return True
         else:
-            print(f"⚠️ Supabase 寫入失敗: {response.status_code}")
+            print(f"⚠️ Supabase 寫入失敗: {response.status_code} {response.text[:300]}")
             return False
 
     except Exception as e:
