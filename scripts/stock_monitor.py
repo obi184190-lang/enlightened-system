@@ -155,6 +155,10 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
                 expected_fraction = max(minutes / 270, 0.1)
         expected_volume = avg_volume_20 * expected_fraction
         volume_ratio = volume / expected_volume if expected_volume > 0 else 1.0
+        # [診斷] 僅輸出，不影響判斷：用於確認盤中量比偏低是數據問題還是換算問題
+        print(f"[量比診斷] {stock_code} bar_date={hist.index[-1].date()} vol={volume:,} "
+              f"avg20={avg_volume_20:,.0f} fraction={expected_fraction:.3f} "
+              f"expected={expected_volume:,.0f} ratio={volume_ratio:.3f}")
 
         return {
             'price': price,
