@@ -15,6 +15,7 @@
 """
 
 import os
+import re
 import logging
 from datetime import date, datetime, timezone, timedelta
 from typing import Dict, Iterable, List, Optional, Union
@@ -38,18 +39,34 @@ SIGNAL_COLUMNS = (
 
 def normalize_supabase_url(raw: str) -> str:
     """
-    容錯處理 SUPABASE_URL：去掉空白與引號、補上 https://、
-    只填專案 ID（如 abcdxyz）時補成 https://abcdxyz.supabase.co，並去掉誤貼的 /rest/v1。
+    容錯處理 SUPABASE_URL，最後一律回傳 https://<專案>.supabase.co 這類 API 網址：
+    - 去掉空白、引號、不可見字元與誤貼的「SUPABASE_URL=」前綴
+    - 沒有 scheme 時補 https://；只填專案 ID 時補成 https://<id>.supabase.co
+    - 誤貼資料庫連線字串（postgresql://...@db.<id>.supabase.co 或 pooler 的 postgres.<id>）時取出專案 ID
+    - 去掉誤貼的 /rest/v1
     """
-    url = (raw or '').strip().strip('"\'').strip().rstrip('/')
+    url = ''.join(ch for ch in (raw or '') if ch.isprintable()).strip().strip('"\'').strip()
+    url = re.sub(r'^(export\s+)?SUPABASE_URL\s*=\s*', '', url).strip('"\'').strip()
     if not url:
         return ''
+    if '://' in url and not url.lower().startswith(('http://', 'https://')):
+        m = (re.search(r'(?:^|[@./])(?:db\.)?([a-z0-9]{20})\.supabase\.co', url)
+             or re.search(r'postgres\.([a-z0-9]{20})[:@]', url))
+        if m:
+            return f'https://{m.group(1)}.supabase.co'
+        return url  # 無法辨識，交給呼叫端回報格式錯誤
     if '://' not in url:
         url = f'https://{url}' if '.' in url else f'https://{url}.supabase.co'
-    for suffix in ('/rest/v1',):
-        if url.endswith(suffix):
-            url = url[:-len(suffix)]
+    url = url.rstrip('/')
+    if url.endswith('/rest/v1'):
+        url = url[:-len('/rest/v1')]
     return url.rstrip('/')
+
+
+def describe_bad_url(url: str) -> str:
+    """不洩漏內容的格式提示：只顯示 scheme 與長度。"""
+    scheme = url.split('://', 1)[0][:15] if '://' in url else '(無)'
+    return f"SUPABASE_URL 格式不正確（開頭 scheme: {scheme!r}，長度 {len(url)}），應為 https://<專案ID>.supabase.co"
 
 
 def build_headers(key: str) -> Dict[str, str]:
@@ -70,6 +87,9 @@ def _config() -> Optional[tuple]:
     key = (os.getenv('SUPABASE_SERVICE_ROLE_KEY') or '').strip()
     if not url or not key:
         logger.warning('⚠️ 未設定 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY，略過 Supabase 寫入')
+        return None
+    if not url.lower().startswith(('http://', 'https://')):
+        logger.warning(f'⚠️ {describe_bad_url(url)}，略過 Supabase 寫入')
         return None
     return url, key
 
