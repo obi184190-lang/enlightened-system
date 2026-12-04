@@ -1,10 +1,10 @@
 name: Stock Monitor & Trading Bot
 on:
   schedule:
-    # 備援：台北時間平日 09:07 / 12:02 / 16:10。主要由 Claude 排程任務準時觸發（見 guard job）
+    # 備援：台北時間平日 09:07 / 12:02 / 16:00（16:00 確保抓到當日最新三大法人籌碼）。主要由 Claude 排程任務準時觸發（見 guard job）
     - cron: '7 1 * * 1-5'
     - cron: '2 4 * * 1-5'
-    - cron: '10 8 * * 1-5'
+    - cron: '0 8 * * 1-5'
   workflow_dispatch:
     inputs:
       stocks_override:
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   guard:
-    # 主要由 Claude 排程任務在台北 09:07 / 12:02 / 16:10 以 workflow_dispatch 準時觸發，GitHub 排程只當備援。
+    # 主要由 Claude 排程任務在台北 09:07 / 12:02 / 16:00 以 workflow_dispatch 準時觸發，GitHub 排程只當備援。
     # schedule 觸發時，若比預定時間晚超過 90 分鐘（盤中訊號已過時），或預定時間之後已有成功／進行中的執行，就跳過，避免重複或過時推送
     runs-on: ubuntu-latest
     permissions:

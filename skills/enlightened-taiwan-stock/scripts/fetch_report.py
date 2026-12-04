@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+開明體系 Skill - 讀取 Supabase 上的最新報告與監控訊號（唯讀）
+
+用法：
+  python fetch_report.py --mode macro                     # 最新一份《國際台股聯動日報》
+  python fetch_report.py --mode macro --session morning   # 指定時段
+  python fetch_report.py --mode signals                   # 全部監控股票最新訊號
+  python fetch_report.py --mode signals --symbol 2330     # 單一股票
+  加上 --json 輸出原始 JSON
+
+環境變數：
+  SUPABASE_URL       例如 https://xxxx.supabase.co
+  SUPABASE_ANON_KEY  新版 sb_publishable_... 或舊版 anon JWT（eyJ...）
+"""
+
+import argparse
+import json
+import os
+import sys
+
+import requests
+
+TIMEOUT = 20
+
+
+def build_headers(key: str) -> dict:
+    # 新版 sb_publishable_ / sb_secret_ 金鑰不是 JWT，只能放 apikey 標頭；舊版 JWT 需另外帶 Bearer
+    headers = {'apikey': key, 'Accept': 'application/json'}
+    if not key.startswith(('sb_publishable_', 'sb_secret_')):
+        headers['Authorization'] = f'Bearer {key}'
+    return headers
+
+
+def query(table: str, params: dict) -> list:
+    url = (os.getenv('SUPABASE_URL') or '').strip().rstrip('/')
+    key = (os.getenv('SUPABASE_ANON_KEY') or '').strip()
+    if not url or not key:
+        sys.exit('錯誤：請設定環境變數 SUPABASE_URL 與 SUPABASE_ANON_KEY')
+    try:
+        resp = requests.get(f'{url}/rest/v1/{table}', headers=build_headers(key),
+                            params=params, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        sys.exit(f'錯誤：無法連線 Supabase：{e}')
+    if resp.status_code != 200:
+        sys.exit(f'錯誤：Supabase 回應 {resp.status_code}：{resp.text[:300]}')
+    return resp.json()
+
+
+def fetch_macro(session: str = None) -> list:
+    params = {'select': 'report_date,session_type,full_markdown',
+              'order': 'report_date.desc', 'limit': '1'}
+    if session:
+        params['session_type'] = f'eq.{session}'
+    return query('daily_macro_reports', params)
+
+
+def fetch_signals(symbol: str = None) -> list:
+    params = {'select': '*', 'order': 'confidence.desc.nullslast'}
+    if symbol:
+        params['stock_code'] = f'eq.{symbol.strip().upper().removesuffix(".TW")}'
+    return query('stock_monitor_signals', params)
+
+
+def _fmt(v, spec=''):
+    if v is None:
+        return '—'
+    try:
+        return format(v, spec) if spec else str(v)
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def render_signals(rows: list) -> str:
+    out = []
+    for r in rows:
+        conf = r.get('confidence')
+        out.append(f"## {r.get('stock_code')} {r.get('stock_name') or ''}".rstrip())
+        out.append(f"- 訊號：{_fmt(r.get('signal'))}　信心度：{_fmt(conf, '.1%')}")
+        out.append(f"- 價格：{_fmt(r.get('price'), '.2f')}　MA20：{_fmt(r.get('ma20'), '.2f')}"
+                   f"　MA50：{_fmt(r.get('ma50'), '.2f')}")
+        out.append(f"- RSI：{_fmt(r.get('rsi'), '.1f')}　MACD：{_fmt(r.get('macd_status'))}"
+                   f"　量比：{_fmt(r.get('vol_ratio'), '.2f')}")
+        fnb = r.get('foreign_net_buy')
+        out.append(f"- 外資買賣超：{_fmt(fnb, '+,') + ' 張' if fnb is not None else '—'}"
+                   f"　籌碼評級：{_fmt(r.get('chip_rating'))}")
+        if r.get('target_price') is not None or r.get('stop_loss') is not None:
+            out.append(f"- 目標價：{_fmt(r.get('target_price'), '.2f')}"
+                       f"　止損價：{_fmt(r.get('stop_loss'), '.2f')}")
+        out.append(f"- 資料日期：{_fmt(r.get('data_date'))}　更新時間：{_fmt(r.get('updated_at'))}")
+        out.append('')
+    return '\n'.join(out).rstrip()
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description='讀取開明體系 Supabase 最新報告／訊號')
+    p.add_argument('--mode', required=True, choices=['macro', 'signals'])
+    p.add_argument('--symbol', help='股票代號，例如 2330（僅 signals 模式）')
+    p.add_argument('--session', help='日報時段，例如 morning（僅 macro 模式）')
+    p.add_argument('--json', action='store_true', help='輸出原始 JSON')
+    args = p.parse_args(argv)
+
+    if args.mode == 'macro':
+        rows = fetch_macro(args.session)
+        if not rows:
+            print('查無日報資料。')
+            return 1
+        if args.json:
+            print(json.dumps(rows[0], ensure_ascii=False, indent=2))
+        else:
+            r = rows[0]
+            print(f"<!-- report_date={r['report_date']} session_type={r['session_type']} -->")
+            print(r['full_markdown'])
+        return 0
+
+    rows = fetch_signals(args.symbol)
+    if not rows:
+        print(f"查無 {args.symbol} 的監控訊號。" if args.symbol else '查無監控訊號資料。')
+        return 1
+    print(json.dumps(rows, ensure_ascii=False, indent=2) if args.json else render_signals(rows))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

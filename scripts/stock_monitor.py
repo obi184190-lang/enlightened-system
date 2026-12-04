@@ -14,6 +14,11 @@ from typing import Dict, List, Optional
 import time
 import json
 from pathlib import Path
+import logging
+
+from supabase_publisher import upsert_stock_signals
+
+logging.basicConfig(level=logging.INFO, format='%(message)s')
 
 # 導入新模組 ⭐ Phase 5.2.3 新增
 try:
@@ -166,7 +171,8 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
             'ma_50': ma_50,
             'rsi': rsi,
             'macd_signal': macd_signal,
-            'volume_ratio': volume_ratio
+            'volume_ratio': volume_ratio,
+            'data_date': hist.index[-1].strftime('%Y-%m-%d')
         }
 
     except Exception as e:
@@ -347,6 +353,7 @@ def main():
 
     # 處理每支股票
     results = []
+    signal_rows = []  # 寫入 Supabase stock_monitor_signals 的最新數據
 
     for stock_code in stock_codes:
         print(f"\n🔍 分析 {stock_code}...")
@@ -403,6 +410,27 @@ def main():
 
         save_to_supabase(db_data)
 
+        # 與 Telegram 訊息一致：BUY 才有目標價 +15% / 止損 -5%
+        foreign_for_row = foreign_data_all.get(stock_code) if PHASE_5_2_3_ENABLED else None
+        signal_rows.append({
+            'stock_code': stock_code,
+            'stock_name': stock_name,
+            'signal': signal_type,
+            'confidence': round(confidence, 4),
+            'price': round(price, 2),
+            'ma20': round(stock_data['ma_20'], 2),
+            'ma50': round(stock_data['ma_50'], 2),
+            'rsi': round(stock_data['rsi'], 2),
+            'macd_status': stock_data['macd_signal'],
+            'vol_ratio': round(stock_data['volume_ratio'], 3),
+            'foreign_net_buy': foreign_for_row['foreign_net'] if foreign_for_row else None,
+            'chip_rating': foreign_for_row['strength'] if foreign_for_row else None,
+            'data_date': stock_data['data_date'],
+            'target_price': round(price * 1.15, 2) if signal_type == 'BUY' else None,
+            'stop_loss': round(price * 0.95, 2) if signal_type == 'BUY' else None,
+            'updated_at': datetime.now(TW_TZ).isoformat(),
+        })
+
         results.append({
             'code': stock_code,
             'name': stock_name,
@@ -416,6 +444,12 @@ def main():
     print("\n" + "=" * 60)
     print("📱 發送 Telegram 通知...")
     send_telegram_notification(telegram_message)
+
+    # 各檔最新數據 upsert 到 Supabase（以 stock_code 為衝突鍵）
+    if signal_rows:
+        print("\n" + "=" * 60)
+        print("🗄️ 寫入 Supabase stock_monitor_signals...")
+        upsert_stock_signals(signal_rows)
 
     # 摘要
     print("\n" + "=" * 60)
