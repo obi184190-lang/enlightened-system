@@ -25,6 +25,22 @@ import requests
 TIMEOUT = 20
 
 
+def normalize_supabase_url(raw: str) -> str:
+    """
+    容錯處理 SUPABASE_URL：去掉空白與引號、補上 https://、
+    只填專案 ID（如 abcdxyz）時補成 https://abcdxyz.supabase.co，並去掉誤貼的 /rest/v1。
+    """
+    url = (raw or '').strip().strip('"\'').strip().rstrip('/')
+    if not url:
+        return ''
+    if '://' not in url:
+        url = f'https://{url}' if '.' in url else f'https://{url}.supabase.co'
+    for suffix in ('/rest/v1',):
+        if url.endswith(suffix):
+            url = url[:-len(suffix)]
+    return url.rstrip('/')
+
+
 def build_headers(key: str) -> dict:
     # 新版 sb_publishable_ / sb_secret_ 金鑰不是 JWT，只能放 apikey 標頭；舊版 JWT 需另外帶 Bearer
     headers = {'apikey': key, 'Accept': 'application/json'}
@@ -34,7 +50,7 @@ def build_headers(key: str) -> dict:
 
 
 def query(table: str, params: dict) -> list:
-    url = (os.getenv('SUPABASE_URL') or '').strip().rstrip('/')
+    url = normalize_supabase_url(os.getenv('SUPABASE_URL'))
     key = (os.getenv('SUPABASE_ANON_KEY') or '').strip()
     if not url or not key:
         sys.exit('錯誤：請設定環境變數 SUPABASE_URL 與 SUPABASE_ANON_KEY')
