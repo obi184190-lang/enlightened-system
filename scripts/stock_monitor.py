@@ -236,8 +236,8 @@ def calculate_confidence_phase4(stock_data: Dict) -> tuple:
     ma_20 = stock_data.get('ma_20')
     ma_50 = stock_data.get('ma_50')
     rsi = stock_data.get('rsi')
-    macd_signal = stock_data.get('macd_signal', 'neutral')
-    volume_ratio = stock_data.get('volume_ratio', 1.0)
+    macd_signal = stock_data.get('macd_signal')
+    volume_ratio = stock_data.get('volume_ratio')
 
     if ma_20 and price > ma_20:
         score += 20
@@ -247,17 +247,30 @@ def calculate_confidence_phase4(stock_data: Dict) -> tuple:
         score += 20
         logic_parts.append("MA20>MA50✓")
 
-    if rsi and 40 <= rsi <= 65:
+    # RSI 描述與 Phase 5 一致：每個區間都標示名稱
+    if rsi is None:
+        logic_parts.append("RSI無數據")
+    elif 40 <= rsi <= 65:
         score += 20
         logic_parts.append(f"RSI={rsi:.1f}(黃金區)✓")
+    elif rsi < 30:
+        logic_parts.append(f"RSI={rsi:.1f}(超賣)✗")
+    elif rsi < 40:
+        logic_parts.append(f"RSI={rsi:.1f}(略低)△")
+    elif rsi <= 70:
+        logic_parts.append(f"RSI={rsi:.1f}(略高)△")
+    elif rsi < 80:
+        logic_parts.append(f"RSI={rsi:.1f}(過熱)✗")
+    else:
+        logic_parts.append(f"RSI={rsi:.1f}(超買)✗")
 
     if macd_signal == 'golden_cross':
         score += 25
         logic_parts.append("MACD金叉✓")
 
-    if volume_ratio > 1.2:
+    if volume_ratio is not None and volume_ratio > 1.2:
         score += 15
-        logic_parts.append(f"量能放大{volume_ratio:.1f}倍✓")
+        logic_parts.append(f"量能{volume_ratio:.0%}(放大)✓")
 
     confidence = score / max_score
     return confidence, logic_parts

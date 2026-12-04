@@ -8,6 +8,47 @@
 from typing import Dict, Optional, Tuple, List
 
 
+def rsi_assessment(rsi: Optional[float], full: int, partial: int) -> Tuple[int, str]:
+    """RSI 分區評分與統一描述：每個區間都標示「RSI=值(區間名)符號」"""
+    if rsi is None:
+        return 0, "RSI無數據"
+    if rsi < 30:
+        return 0, f"RSI={rsi:.1f}(超賣)✗"
+    if rsi < 40:
+        return partial, f"RSI={rsi:.1f}(略低)△"
+    if rsi <= 65:
+        return full, f"RSI={rsi:.1f}(黃金區)✓"
+    if rsi <= 70:
+        return partial, f"RSI={rsi:.1f}(略高)△"
+    if rsi < 80:
+        return 0, f"RSI={rsi:.1f}(過熱)✗"
+    return 0, f"RSI={rsi:.1f}(超買)✗"
+
+
+def macd_assessment(macd_signal: Optional[str], full: int, partial: int) -> Tuple[int, str]:
+    """MACD 狀態評分：只有金叉 / 多方 / 空方 / 死叉四種狀態，不再有中性"""
+    if macd_signal == 'golden_cross':
+        return full, "MACD金叉✓"
+    if macd_signal == 'bullish':
+        return partial, "MACD多方△"
+    if macd_signal == 'bearish':
+        return 0, "MACD空方✗"
+    if macd_signal == 'dead_cross':
+        return 0, "MACD死叉✗"
+    return 0, "MACD無數據"
+
+
+def volume_assessment(volume_ratio: Optional[float], full: int, partial: int) -> Tuple[int, str]:
+    """量能評分：以「當日量 / 前20日均量」百分比顯示（100% = 與均量持平）"""
+    if volume_ratio is None:
+        return 0, "量能無數據"
+    if volume_ratio > 1.2:
+        return full, f"量能{volume_ratio:.0%}(放大)✓"
+    if volume_ratio > 1.0:
+        return partial, f"量能{volume_ratio:.0%}(略增)△"
+    return 0, f"量能{volume_ratio:.0%}(萎縮)✗"
+
+
 class ConfidenceCalculatorV2:
     """
     升級版信心度計算器
@@ -69,7 +110,7 @@ class ConfidenceCalculatorV2:
         rsi = stock_data.get('rsi')
         if rsi is not None and rsi >= 80 and confidence >= 0.50:
             confidence = 0.49
-            logic_parts.append(f"⛔RSI={rsi:.1f}≥80 超買，否決BUY")
+            logic_parts.append("⛔RSI≥80(超買)，否決BUY")
 
         return confidence, logic_parts
     
@@ -99,8 +140,8 @@ class ConfidenceCalculatorV2:
         ma_20 = stock_data.get('ma_20')
         ma_50 = stock_data.get('ma_50')
         rsi = stock_data.get('rsi')
-        macd_signal = stock_data.get('macd_signal', 'neutral')
-        volume_ratio = stock_data.get('volume_ratio', 1.0)
+        macd_signal = stock_data.get('macd_signal')
+        volume_ratio = stock_data.get('volume_ratio')
         
         # ===== 技術指標 (75%) =====
         
@@ -119,43 +160,19 @@ class ConfidenceCalculatorV2:
             logic_parts.append("MA20<MA50✗")
         
         # 指標 3: RSI 黃金區 (15%)
-        if rsi:
-            if 40 <= rsi <= 65:
-                score += 15
-                logic_parts.append(f"RSI={rsi:.1f}(黃金區)✓")
-            elif 30 <= rsi < 40:
-                score += 10
-                logic_parts.append(f"RSI={rsi:.1f}(略低)△")
-            elif 65 < rsi <= 70:
-                score += 10
-                logic_parts.append(f"RSI={rsi:.1f}(略高)△")
-            else:
-                logic_parts.append(f"RSI={rsi:.1f}✗")
+        rsi_points, rsi_text = rsi_assessment(rsi, full=15, partial=10)
+        score += rsi_points
+        logic_parts.append(rsi_text)
         
         # 指標 4: MACD 金叉 (20%)
-        if macd_signal == 'golden_cross':
-            score += 20
-            logic_parts.append("MACD金叉✓")
-        elif macd_signal == 'bullish':
-            score += 12
-            logic_parts.append("MACD多方△")
-        elif macd_signal == 'neutral':
-            score += 5
-            logic_parts.append("MACD中性△")
-        elif macd_signal == 'bearish':
-            logic_parts.append("MACD空方✗")
-        else:
-            logic_parts.append("MACD死叉✗")
+        macd_points, macd_text = macd_assessment(macd_signal, full=20, partial=12)
+        score += macd_points
+        logic_parts.append(macd_text)
         
         # 指標 5: 成交量放大 (10%)
-        if volume_ratio > 1.2:
-            score += 10
-            logic_parts.append(f"量能放大{volume_ratio:.1f}倍✓")
-        elif volume_ratio > 1.0:
-            score += 5
-            logic_parts.append(f"量能{volume_ratio:.1f}倍△")
-        else:
-            logic_parts.append(f"量能萎縮{volume_ratio:.1f}倍✗")
+        vol_points, vol_text = volume_assessment(volume_ratio, full=10, partial=5)
+        score += vol_points
+        logic_parts.append(vol_text)
         
         # ===== BDI 指數 (15%) ⭐ 新增 =====
         
@@ -226,8 +243,8 @@ class ConfidenceCalculatorV2:
         ma_20 = stock_data.get('ma_20')
         ma_50 = stock_data.get('ma_50')
         rsi = stock_data.get('rsi')
-        macd_signal = stock_data.get('macd_signal', 'neutral')
-        volume_ratio = stock_data.get('volume_ratio', 1.0)
+        macd_signal = stock_data.get('macd_signal')
+        volume_ratio = stock_data.get('volume_ratio')
         
         # ===== 技術指標 (85%) =====
         
@@ -246,43 +263,19 @@ class ConfidenceCalculatorV2:
             logic_parts.append("MA20<MA50✗")
         
         # 指標 3: RSI 黃金區 (15%)
-        if rsi:
-            if 40 <= rsi <= 65:
-                score += 15
-                logic_parts.append(f"RSI={rsi:.1f}(黃金區)✓")
-            elif 30 <= rsi < 40:
-                score += 10
-                logic_parts.append(f"RSI={rsi:.1f}(略低)△")
-            elif 65 < rsi <= 70:
-                score += 10
-                logic_parts.append(f"RSI={rsi:.1f}(略高)△")
-            else:
-                logic_parts.append(f"RSI={rsi:.1f}✗")
+        rsi_points, rsi_text = rsi_assessment(rsi, full=15, partial=10)
+        score += rsi_points
+        logic_parts.append(rsi_text)
         
         # 指標 4: MACD 金叉 (20%)
-        if macd_signal == 'golden_cross':
-            score += 20
-            logic_parts.append("MACD金叉✓")
-        elif macd_signal == 'bullish':
-            score += 12
-            logic_parts.append("MACD多方△")
-        elif macd_signal == 'neutral':
-            score += 5
-            logic_parts.append("MACD中性△")
-        elif macd_signal == 'bearish':
-            logic_parts.append("MACD空方✗")
-        else:
-            logic_parts.append("MACD死叉✗")
+        macd_points, macd_text = macd_assessment(macd_signal, full=20, partial=12)
+        score += macd_points
+        logic_parts.append(macd_text)
         
         # 指標 5: 成交量放大 (10%)
-        if volume_ratio > 1.2:
-            score += 10
-            logic_parts.append(f"量能放大{volume_ratio:.1f}倍✓")
-        elif volume_ratio > 1.0:
-            score += 5
-            logic_parts.append(f"量能{volume_ratio:.1f}倍△")
-        else:
-            logic_parts.append(f"量能萎縮{volume_ratio:.1f}倍✗")
+        vol_points, vol_text = volume_assessment(volume_ratio, full=10, partial=5)
+        score += vol_points
+        logic_parts.append(vol_text)
         
         # ===== 外資籌碼 (15%) ⭐ 新增 =====
         
