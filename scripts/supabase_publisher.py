@@ -36,6 +36,22 @@ SIGNAL_COLUMNS = (
 )
 
 
+def normalize_supabase_url(raw: str) -> str:
+    """
+    容錯處理 SUPABASE_URL：去掉空白與引號、補上 https://、
+    只填專案 ID（如 abcdxyz）時補成 https://abcdxyz.supabase.co，並去掉誤貼的 /rest/v1。
+    """
+    url = (raw or '').strip().strip('"\'').strip().rstrip('/')
+    if not url:
+        return ''
+    if '://' not in url:
+        url = f'https://{url}' if '.' in url else f'https://{url}.supabase.co'
+    for suffix in ('/rest/v1',):
+        if url.endswith(suffix):
+            url = url[:-len(suffix)]
+    return url.rstrip('/')
+
+
 def build_headers(key: str) -> Dict[str, str]:
     """
     依金鑰格式組出 Supabase 標頭。
@@ -50,7 +66,7 @@ def build_headers(key: str) -> Dict[str, str]:
 
 
 def _config() -> Optional[tuple]:
-    url = (os.getenv('SUPABASE_URL') or '').strip().rstrip('/')
+    url = normalize_supabase_url(os.getenv('SUPABASE_URL'))
     key = (os.getenv('SUPABASE_SERVICE_ROLE_KEY') or '').strip()
     if not url or not key:
         logger.warning('⚠️ 未設定 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY，略過 Supabase 寫入')
