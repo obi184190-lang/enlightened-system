@@ -74,7 +74,7 @@ Claude Console 的 API 金鑰：日報用 `taiwan-stock-bot`，Capafy Agent 用 
 
 ## 待辦（2026-12-05）
 
-- [ ] 儲值 Anthropic（當日餘額約 US$0.24），並設每月用量上限。
+- [x] 儲值 Anthropic（2026-12-06）：已加值約 US$10，啟用自動儲值（低於 US$5 補回 US$20），每月支出上限 US$50。
 - [x] 修 `stock_monitor_signals` 欄位型別（2026-12-06）：線上 `confidence` 原本是 integer，已改成 numeric；Stock Monitor #464 確認「6 檔訊號已 upsert」。線上表另有 `id` 主鍵與 `stock_code` 唯一鍵，`data_date` 為 text。
 - [x] RLS 複檢（2026-12-06）：兩張表都已開啟 RLS，各只有一條 `SELECT to public` 政策，沒有 INSERT／UPDATE／DELETE。
 - [ ] 審核通過後上傳 v1.0.1：技能已加上「資料基準」開頭與查無個股的引導（同 Agent ID，`publish-init` 重新走一次）。
