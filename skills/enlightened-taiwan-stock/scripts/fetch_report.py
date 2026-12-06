@@ -7,7 +7,7 @@
   python fetch_report.py --mode macro                     # 最新一份《國際台股聯動日報》
   python fetch_report.py --mode macro --session morning   # 指定時段
   python fetch_report.py --mode signals                   # 全部監控股票最新訊號
-  python fetch_report.py --mode signals --symbol 2330     # 單一股票
+  python fetch_report.py --mode signals --symbol 2330     # 單一股票（也可用中文名稱，如 台積電）
   加上 --json 輸出原始 JSON
 
 環境變數：
@@ -20,10 +20,15 @@ import json
 import os
 import re
 import sys
+from datetime import date, datetime, time, timedelta, timezone
 
 import requests
 
 TIMEOUT = 20
+TW_TZ = timezone(timedelta(hours=8))
+WEEKDAYS = '一二三四五六日'
+# 開盤前（台北 09:00 以前）當天的資料還沒產生，最新應為前一個交易日
+MARKET_OPEN = time(9, 0)
 
 
 def normalize_supabase_url(raw: str) -> str:
@@ -91,11 +96,41 @@ def fetch_macro(session: str = None) -> list:
     return query('daily_macro_reports', params)
 
 
+def normalize_symbol(symbol: str) -> str:
+    s = (symbol or '').strip().upper()
+    for suffix in ('.TWO', '.TW'):
+        s = s.removesuffix(suffix)
+    return s
+
+
 def fetch_signals(symbol: str = None) -> list:
     params = {'select': '*', 'order': 'confidence.desc.nullslast'}
     if symbol:
-        params['stock_code'] = f'eq.{symbol.strip().upper().removesuffix(".TW")}'
+        s = normalize_symbol(symbol)
+        if re.fullmatch(r'[0-9A-Z]{4,6}', s):
+            params['stock_code'] = f'eq.{s}'
+        else:  # 用中文名稱查，例如「台積電」；去掉會干擾查詢語法的符號
+            name = re.sub(r'[^\w-]', '', s)
+            if not name:
+                return []
+            params['stock_name'] = f'ilike.*{name}*'
     return query('stock_monitor_signals', params)
+
+
+def fetch_watchlist() -> list:
+    return query('stock_monitor_signals',
+                 {'select': 'stock_code,stock_name', 'order': 'stock_code.asc'})
+
+
+def render_not_found(symbol: str, watchlist: list) -> str:
+    lines = [f'查無「{symbol}」：目前雙引擎監控池尚未收錄該檔標的。']
+    if watchlist:
+        lines.append('目前支援查詢的監控股票：')
+        lines += [f"- {w.get('stock_code')} {w.get('stock_name') or ''}".rstrip() for w in watchlist]
+        lines.append('可以改問上面任一檔，或輸入「全部訊號」查看整體排行。')
+    else:
+        lines.append('監控池目前沒有任何資料，可能是系統尚未完成首次更新。')
+    return '\n'.join(lines)
 
 
 def _fmt(v, spec=''):
@@ -105,6 +140,71 @@ def _fmt(v, spec=''):
         return format(v, spec) if spec else str(v)
     except (TypeError, ValueError):
         return str(v)
+
+
+def now_tw() -> datetime:
+    return datetime.now(TW_TZ)
+
+
+def _to_date(v):
+    if not v:
+        return None
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def _fmt_ts(v) -> str:
+    """把 ISO 時間轉成台北時間 YYYY-MM-DD HH:MM；無法解析就原樣輸出。"""
+    if not v:
+        return '—'
+    try:
+        dt = datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+    except ValueError:
+        return str(v)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=TW_TZ)
+    return dt.astimezone(TW_TZ).strftime('%Y-%m-%d %H:%M')
+
+
+def expected_trading_day(now: datetime) -> date:
+    """依星期推算「最新資料應屬於哪個交易日」：週末與開盤前回推到前一個平日。
+    無法得知國定假日，所以假日時只能提示「可能為休市」。"""
+    d = now.date()
+    if now.timetz().replace(tzinfo=None) < MARKET_OPEN:
+        d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def previous_weekday(d: date) -> date:
+    d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def freshness_note(data_day, now: datetime, label: str) -> str:
+    """回傳放在回覆開頭的「資料基準」說明。"""
+    if data_day is None:
+        return f'資料基準：{label}不明，請提醒使用者無法確認資料時間。'
+    head = f'資料基準：{label} {data_day.isoformat()}（週{WEEKDAYS[data_day.weekday()]}）'
+    today = now.date()
+    expected = expected_trading_day(now)
+    if data_day >= expected:
+        if today.weekday() >= 5:
+            return (f'{head}。今天是週{WEEKDAYS[today.weekday()]}，台股休市，'
+                    f'以下為前一交易日的最終資料。')
+        if data_day < today:
+            return f'{head}。今天尚未開盤，以下為前一交易日的最終資料。'
+        return f'{head}，為最新交易日資料。'
+    if data_day == previous_weekday(expected):
+        return (f'{head}。最新一個交易日 {expected.isoformat()} 的資料尚未產生，'
+                f'可能是國定假日休市或排程尚未執行，以下為前一交易日的最終資料。')
+    return (f'{head}。注意：資料已落後最新交易日 {expected.isoformat()}，'
+            f'可能是連續假期或系統尚未更新，請提醒使用者資料可能過時。')
 
 
 def render_signals(rows: list) -> str:
@@ -123,7 +223,7 @@ def render_signals(rows: list) -> str:
         if r.get('target_price') is not None or r.get('stop_loss') is not None:
             out.append(f"- 目標價：{_fmt(r.get('target_price'), '.2f')}"
                        f"　止損價：{_fmt(r.get('stop_loss'), '.2f')}")
-        out.append(f"- 資料日期：{_fmt(r.get('data_date'))}　更新時間：{_fmt(r.get('updated_at'))}")
+        out.append(f"- 資料日期：{_fmt(r.get('data_date'))}　更新時間（台北）：{_fmt_ts(r.get('updated_at'))}")
         out.append('')
     return '\n'.join(out).rstrip()
 
@@ -141,19 +241,33 @@ def main(argv=None) -> int:
         if not rows:
             print('查無日報資料。')
             return 1
+        r = rows[0]
         if args.json:
-            print(json.dumps(rows[0], ensure_ascii=False, indent=2))
+            print(json.dumps(r, ensure_ascii=False, indent=2))
         else:
-            r = rows[0]
+            print(freshness_note(_to_date(r.get('report_date')), now_tw(), '日報日期'))
             print(f"<!-- report_date={r['report_date']} session_type={r['session_type']} -->")
             print(r['full_markdown'])
         return 0
 
     rows = fetch_signals(args.symbol)
     if not rows:
-        print(f"查無 {args.symbol} 的監控訊號。" if args.symbol else '查無監控訊號資料。')
+        if args.symbol:
+            # 不在監控池：不報錯，列出可查詢的股票引導使用者
+            print(render_not_found(args.symbol, fetch_watchlist()))
+            return 0
+        print('查無監控訊號資料：監控池目前沒有資料，可能是系統尚未完成首次更新。')
         return 1
-    print(json.dumps(rows, ensure_ascii=False, indent=2) if args.json else render_signals(rows))
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    latest = max((d for d in (_to_date(r.get('data_date')) for r in rows) if d), default=None)
+    last_update = max((str(r.get('updated_at')) for r in rows if r.get('updated_at')), default=None)
+    print(freshness_note(latest, now_tw(), '收盤資料日期'))
+    if last_update:
+        print(f'最後更新：{_fmt_ts(last_update)}（台北時間）')
+    print()
+    print(render_signals(rows))
     return 0
 
 
