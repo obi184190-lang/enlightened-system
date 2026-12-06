@@ -2,7 +2,7 @@
 
 本檔記錄 `skills/enlightened-taiwan-stock` 如何發布成 Capafy 付費 Agent，以及之後更新、換金鑰時要注意的事。**本檔不含任何金鑰值。**
 
-最後更新：2026-12-05
+最後更新：2026-12-06
 
 ## Agent 基本資料
 
@@ -75,8 +75,9 @@ Claude Console 的 API 金鑰：日報用 `taiwan-stock-bot`，Capafy Agent 用 
 ## 待辦（2026-12-05）
 
 - [ ] 儲值 Anthropic（當日餘額約 US$0.24），並設每月用量上限。
-- [ ] 修 `stock_monitor_signals` 欄位型別：股票監控寫入回 400 `invalid input syntax for type integer: "0.27"`，代表線上資料表有欄位是 integer。先查型別：
-  `select column_name, data_type from information_schema.columns where table_name = 'stock_monitor_signals';`
-  再把應為小數的欄位改成 numeric（對照 `supabase/schema.sql`）。
+- [x] 修 `stock_monitor_signals` 欄位型別（2026-12-06）：線上 `confidence` 原本是 integer，已改成 numeric；Stock Monitor #464 確認「6 檔訊號已 upsert」。線上表另有 `id` 主鍵與 `stock_code` 唯一鍵，`data_date` 為 text。
+- [x] RLS 複檢（2026-12-06）：兩張表都已開啟 RLS，各只有一條 `SELECT to public` 政策，沒有 INSERT／UPDATE／DELETE。
+- [ ] 審核通過後上傳 v1.0.1：技能已加上「資料基準」開頭與查無個股的引導（同 Agent ID，`publish-init` 重新走一次）。
+- [ ] 審核通過後更新歡迎訊息（3 個引導範例）；「關於你」可隨時填。
 - [ ] 等創作者認證與 Agent 審核結果（Email 通知）。
 - [ ] 上架後用試用期實測：日報重點、個股訊號、BUY 清單；確認回覆附免責聲明。
