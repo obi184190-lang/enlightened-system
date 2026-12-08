@@ -73,6 +73,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           STOCKS_OVERRIDE: ${{ github.event.inputs.stocks_override }}
+          # Phase 1 風控憲法：實際資金與持股放 Secrets（repo 公開）
+          ACCOUNT_CAPITAL: ${{ secrets.ACCOUNT_CAPITAL }}
+          POSITIONS_JSON: ${{ secrets.POSITIONS_JSON }}
         run: python scripts/stock_monitor.py
 
       - name: Log execution

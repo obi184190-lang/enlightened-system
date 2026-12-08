@@ -14,8 +14,7 @@ SniperHunter Core - 台股全市場 AI 紀律波段海選
 環境變數：
   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  寫入 ai_swing_candidates（選用）
   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID      推播（選用）
-  ACCOUNT_CAPITAL                            總資金（與 Phase 1 共用），用來算建議張數；本 repo 是公開的，
-                                             請放在 GitHub Secrets，不要寫進程式碼
+  ACCOUNT_CAPITAL                            總資金，覆蓋 risk_rules.yaml 預設（repo 公開，放 Secrets）
   SNIPER_CODES                               只掃指定代號（逗號分隔），測試用
 """
 
@@ -31,6 +30,7 @@ import requests
 import yfinance as yf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import risk_rules as rr  # noqa: E402
 import swing_filter  # noqa: E402
 
 TW_TZ = timezone(timedelta(hours=8))
@@ -41,14 +41,7 @@ TW_TZ = timezone(timedelta(hours=8))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-# 與 Phase 1 風控憲法共用 Secret ACCOUNT_CAPITAL
-TOTAL_CAPITAL = int(os.getenv("ACCOUNT_CAPITAL") or os.getenv("SWING_TOTAL_CAPITAL") or 0)
-CORE_POOL_RATIO = 0.70           # 70% 核心波段現股池
-MAX_POSITIONS = 3                # 最多 3 檔
-PER_STOCK_BUDGET = int(TOTAL_CAPITAL * CORE_POOL_RATIO / MAX_POSITIONS) if TOTAL_CAPITAL else 0
-HARD_STOP_LOSS_PCT = -0.08       # 硬停損 -8%
-TRAILING_STOP_TRIGGER = 0.15     # 獲利 +15% 啟動移動停利
-TRAILING_STOP_DRAWDOWN = 0.07    # 啟動後自高點回檔 7% 出清
+# 資金與出場參數一律讀 Phase 1 風控憲法 risk_rules.yaml（ACCOUNT_CAPITAL secret 覆蓋總資金），不在這裡寫死
 TOP_N = 5
 
 
@@ -86,7 +79,8 @@ def get_all_tw_tickers() -> list:
 # ==========================================
 # 3. 四層漏斗 (Phase 2)
 # ==========================================
-def analyze_stock(stock_info: dict, cfg: dict, chips: swing_filter.ChipHistory) -> dict:
+def analyze_stock(stock_info: dict, cfg: dict, chips: swing_filter.ChipHistory,
+                  rules: "rr.RiskRules") -> dict:
     """通過全部濾網回傳候選資料，否則回 None。先跑技術面，省下基本面的 API 次數。"""
     symbol = stock_info["yf_symbol"]
     try:
@@ -112,12 +106,9 @@ def analyze_stock(stock_info: dict, cfg: dict, chips: swing_filter.ChipHistory) 
             return None
 
         # --- 紀律執行參數 ---
-        if PER_STOCK_BUDGET:
-            suggested_shares = int(PER_STOCK_BUDGET // (curr_price * 1000)) * 1000
-            if suggested_shares < 1000:
-                return None
-        else:
-            suggested_shares = None
+        suggested_shares = rules.suggested_shares(curr_price)
+        if suggested_shares < rules.lot_size:  # 每檔預算連一張都買不起
+            return None
 
         roe = fundamentals.get("roe") or 0
         drawdown = float(last["drawdown_from_high"])
@@ -143,9 +134,9 @@ def analyze_stock(stock_info: dict, cfg: dict, chips: swing_filter.ChipHistory) 
             "chip_net_lots": chip_total,
             "filter_summary": result["summary"],
             "suggested_shares": suggested_shares,
-            "est_cost": int(suggested_shares * curr_price) if suggested_shares else None,
-            "stop_loss_price": round(curr_price * (1 + HARD_STOP_LOSS_PCT), 2),
-            "trailing_trigger_price": round(curr_price * (1 + TRAILING_STOP_TRIGGER), 2),
+            "est_cost": int(suggested_shares * curr_price),
+            "stop_loss_price": rules.stop_loss_price(curr_price),
+            "trailing_trigger_price": rules.trailing_trigger_price(curr_price),
             "score": score,
         }
     except Exception as e:
@@ -190,7 +181,7 @@ def send_telegram(text: str):
         print(f"[Telegram 錯誤] {e}")
 
 
-def publish_results(candidates: list, cfg: dict):
+def publish_results(candidates: list, cfg: dict, rules: "rr.RiskRules"):
     today = datetime.now(TW_TZ).strftime("%Y-%m-%d")
     fc, lb = cfg["fundamental"], cfg["low_base"]
     if not candidates:
@@ -207,8 +198,7 @@ def publish_results(candidates: list, cfg: dict):
 
     e = html.escape
     lines = [f"🎯 <b>【AI 紀律波段海選戰報】</b> {today}"]
-    if PER_STOCK_BUDGET:
-        lines.append(f"💰 分倉預算：每檔上限 ${PER_STOCK_BUDGET:,}（最多 {MAX_POSITIONS} 檔）")
+    lines.append(f"💰 分倉預算：每檔上限 ${rules.per_position_budget:,}（最多 {rules.max_positions} 檔）")
     lines.append("")
     for idx, item in enumerate(top_list, 1):
         chip = f"{item['chip_net_lots']:+,}張" if item["chip_net_lots"] is not None else "無資料"
@@ -218,10 +208,10 @@ def publish_results(candidates: list, cfg: dict):
             f" • 位階波幅：高點回檔 {item['drawdown_52w_pct']}% | ATR {item['atr_pct']}% | 量比 {item['vol_ratio']}x\n"
             f" • 籌碼：外資+投信近{cfg['chip'].get('lookback_days')}日 {chip}\n"
         )
-        if item["suggested_shares"]:
-            block += f" • 紀律執行：建議 {item['suggested_shares'] // 1000} 張（約 ${item['est_cost']:,}）\n"
-        block += (f" • 停損/停利：硬停損 {item['stop_loss_price']} (-8%) ｜ 移動停利啟動 "
-                  f"{item['trailing_trigger_price']} (+15%，之後高點回檔 {TRAILING_STOP_DRAWDOWN:.0%} 出清)\n")
+        block += f" • 紀律執行：建議 {item['suggested_shares'] // rules.lot_size} 張（約 ${item['est_cost']:,}）\n"
+        block += (f" • 停損/停利：硬停損 {item['stop_loss_price']} ({rules.hard_stop_loss_pct:+.0%}) ｜ 移動停利啟動 "
+                  f"{item['trailing_trigger_price']} (+{rules.trailing_trigger_pct:.0%}，"
+                  f"之後高點回檔 {rules.trailing_drawdown_pct:.0%} 出清)\n")
         lines.append(block)
     lines.append("⚠️ <b>風控憲法提醒</b>：嚴禁逆勢當沖摸底；若動用融資，觸及硬停損價無條件市價砍倉。")
     send_telegram("\n".join(lines))
@@ -232,6 +222,7 @@ def publish_results(candidates: list, cfg: dict):
 # ==========================================
 def main():
     cfg = swing_filter.load_config()
+    rules = rr.load_rules()  # 違反風控憲法會直接丟例外，寧可不推播
     print("🚀 開始掃描台股全市場高 ROE + 低基期潛力股...")
     all_stocks = get_all_tw_tickers()
     print(f"📋 共取得 {len(all_stocks)} 檔上市櫃普通股，開始執行四層漏斗過濾...")
@@ -242,7 +233,7 @@ def main():
     chips = swing_filter.ChipHistory(days=int(cfg["chip"].get("lookback_days") or 5))
     matched = []
     for i, stock in enumerate(all_stocks):
-        res = analyze_stock(stock, cfg, chips)
+        res = analyze_stock(stock, cfg, chips, rules)
         if res:
             matched.append(res)
             print(f"✨ 命中標的: {res['name']}({res['code']}) - ROE:{res['roe_pct']}%, "
@@ -251,7 +242,7 @@ def main():
             time.sleep(1.5)
 
     print(f"✅ 掃描完成，共篩出 {len(matched)} 檔符合條件標的。")
-    publish_results(matched, cfg)
+    publish_results(matched, cfg, rules)
 
 
 if __name__ == "__main__":

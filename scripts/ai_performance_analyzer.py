@@ -12,6 +12,10 @@ from typing import Dict, List
 import yfinance as yf
 from supabase import create_client, Client
 
+import risk_rules as rr
+
+RULES = rr.load_rules()
+
 # Supabase 配置
 SUPABASE_URL = os.getenv('SUPABASE_URL')
 SUPABASE_KEY = os.getenv('SUPABASE_ANON_KEY')
@@ -127,8 +131,9 @@ class AIPerformanceAnalyzer:
         price_change = ((current_price - entry_price) / entry_price) * 100
         
         # 計算目標價與止損價
-        target_price = entry_price * 1.15  # +15%
-        stop_loss = entry_price * 0.95     # -5%
+        # 依風控憲法（risk_rules.yaml）：+15% 為移動停利啟動價、-8% 為硬停損
+        target_price = RULES.trailing_trigger_price(entry_price)
+        stop_loss = RULES.stop_loss_price(entry_price)
         
         # 判斷結果
         result = {
