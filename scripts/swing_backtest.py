@@ -4,15 +4,15 @@
 開明體系 - 波段濾網簡易回測
 
 比較三種進場規則，出場規則完全相同（模擬「硬停損 + 移動停利」紀律）：
-  A 原版      ：Phase 4 技術分數 >= 50%（stock_monitor 的 BUY 門檻）
-  B 原版+濾網 ：A 且通過波段濾網的低基期 + 排除牛皮
-  C 只用濾網  ：低基期 + 排除牛皮（不看 Phase 4 分數）
-另外把 B 再套「目前」的 ROE/FCF（B+基本面），僅供參考：基本面用的是今天的財報，
+  A 原版        ：Phase 4 技術分數 >= 50%（stock_monitor 的 BUY 門檻）
+  B 原版+濾網   ：A 且通過 SniperHunter 技術層（低基期/點火 + 股性）
+  C SniperHunter：只用 SniperHunter 技術層
+另外把 C 再套「目前」的 ROE/FCF/PE（C+基本面），僅供參考：基本面用的是今天的財報，
 有前視偏誤；籌碼濾網沒有歷史 T86 可回測，不在此回測內。
 
-出場：收盤觸發 → 隔日開盤成交
+出場（沿用 SniperHunter 風控參數）：
   - 硬停損：盤中低點觸及進場價 -8%（跳空跌破則以開盤價成交）
-  - 移動停利：收盤自進場後最高收盤回落 15%
+  - 移動停利：收盤曾達進場價 +15% 後啟動，收盤自最高收盤回落 7% → 隔日開盤出
   - 最長持有 120 個交易日
 成本：手續費 0.1425% × 2 + 證交稅 0.3% ≈ 0.585%
 
@@ -41,7 +41,8 @@ UNIVERSE = [
 
 COST = 0.001425 * 2 + 0.003
 STOP_LOSS = 0.08
-TRAIL = 0.15
+TRAIL_TRIGGER = 0.15
+TRAIL = 0.07
 MAX_HOLD = 120
 
 
@@ -88,7 +89,7 @@ def simulate(h: pd.DataFrame, signal: pd.Series, code: str, rule: str) -> list:
                 exit_px, reason = min(o[j], stop), '停損'
                 break
             peak = max(peak, c[j])
-            if c[j] <= peak * (1 - TRAIL) and c[j] > stop:
+            if peak >= entry * (1 + TRAIL_TRIGGER) and c[j] <= peak * (1 - TRAIL):
                 pending = '移動停利'
             elif j - e + 1 >= MAX_HOLD:
                 pending = '到期'
@@ -154,19 +155,18 @@ def main():
         tech = swing_filter.compute_technical_frame(h, cfg)
         base = phase4_score(h) >= 0.5
         swing = tech['low_base_ok'] & tech['volatility_ok']
-        # 前 260 天是指標暖機期，各規則都從同一天開始
+        # 前 260 天是指標暖機期（Phase 4 與 52 週高點都需要），各規則都從同一天開始
         warm = pd.Series(np.arange(len(h)) >= 260, index=h.index)
         all_trades += simulate(h, base & warm, code, 'A 原版')
         all_trades += simulate(h, base & swing & warm, code, 'B 原版+濾網')
-        all_trades += simulate(h, swing & warm, code, 'C 只用濾網')
+        all_trades += simulate(h, swing & warm, code, 'C SniperHunter')
 
         f = swing_filter.fetch_fundamentals(t)
-        fc = cfg['fundamental']
-        f_ok = ((f['roe'] is None or fc.get('min_roe') is None or f['roe'] >= fc['min_roe'])
-                and (f['fcf'] is None or not fc.get('require_positive_fcf') or f['fcf'] > 0))
+        chk = swing_filter.evaluate(code, h, cfg, f, None)['checks']
+        f_ok = next(c['ok'] for c in chk if c['name'] == '基本面') is not False
         fund_rows.append({'code': code, **f, 'pass': f_ok})
         if f_ok:
-            all_trades += simulate(h, base & swing & warm, code, 'B+基本面(前視)')
+            all_trades += simulate(h, swing & warm, code, 'C+基本面(前視)')
         print(f"✅ {code}: {len(h)} 天, 基本面 {'通過' if f_ok else '未過'} (ROE={f['roe']}, FCF={f['fcf']})")
 
     trades = pd.DataFrame(all_trades)
@@ -181,9 +181,9 @@ def main():
         index='year', columns='rule', values='ret', aggfunc='mean').map(lambda x: f"{x:+.2%}")
 
     md = [f"# 波段濾網回測（{args.start} 起，{trades['code'].nunique()} 檔）", '',
-          f"出場：硬停損 -{STOP_LOSS:.0%}、移動停利（最高收盤回落 {TRAIL:.0%}）、最長 {MAX_HOLD} 天；成本 {COST:.3%}", '',
+          f"出場：硬停損 -{STOP_LOSS:.0%}、獲利 +{TRAIL_TRIGGER:.0%} 後啟動移動停利（最高收盤回落 {TRAIL:.0%}）、最長 {MAX_HOLD} 天；成本 {COST:.3%}", '',
           summary.to_markdown(index=False), '', '## 各年平均單筆報酬', '', yearly.to_markdown(), '',
-          '註：B+基本面 用今日財報篩選，有前視偏誤，只當參考；籌碼條件無歷史資料未納入回測。']
+          '註：C+基本面 用今日財報篩選，有前視偏誤，只當參考；籌碼條件無歷史資料未納入回測。']
     text = '\n'.join(md)
     (out / 'summary.md').write_text(text, encoding='utf-8')
     print('\n' + text)

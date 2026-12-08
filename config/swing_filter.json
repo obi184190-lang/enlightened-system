@@ -1,44 +1,54 @@
 {
-  "_說明": "波段進場濾網門檻。改數字即可調整，不用改程式。任何一項設 null 代表停用該條件。",
+  "_說明": "波段進場濾網門檻（SniperHunter_Core.py 與 stock_monitor.py 共用）。改數字即可調整；任何一項設 null 代表停用該條件。",
 
   "low_base": {
-    "max_52w_position": 0.5,
-    "_max_52w_position": "收盤價在 52 週高低區間的位置（0=年低, 1=年高），超過就算基期偏高",
-    "max_close_to_ma240": 1.15,
-    "_max_close_to_ma240": "收盤 / 年線(MA240) 上限，避免離年線太遠的高基期股",
-    "require_close_above_ma20": true,
-    "_require_close_above_ma20": "低基期之外還要求站上月線，代表開始轉強而不是還在跌"
+    "min_drawdown_from_high": -0.45,
+    "max_drawdown_from_high": -0.20,
+    "_drawdown_from_high": "收盤距 52 週高點的回檔幅度要落在這個區間（-0.45 ~ -0.20 = 回檔 20%~45%）",
+    "require_close_above_ma60": true,
+    "_require_close_above_ma60": "要站穩季線，避免還在下跌的股票",
+    "ignition_min_vol_ratio": 1.2,
+    "_ignition_min_vol_ratio": "點火：站上月線，或今日量 >= 20 日均量的這個倍數，兩者其一即可",
+    "max_52w_position": null,
+    "_max_52w_position": "選用：收盤在 52 週高低區間的位置上限（0=年低, 1=年高）",
+    "max_close_to_ma240": null,
+    "_max_close_to_ma240": "選用：收盤 / 年線 上限"
   },
 
   "fundamental": {
-    "min_roe": 0.12,
-    "_min_roe": "最近年度 ROE 下限（0.12 = 12%）",
+    "min_roe": 0.15,
     "require_positive_fcf": true,
-    "_require_positive_fcf": "自由現金流必須 > 0",
-    "missing_policy": "warn",
-    "_missing_policy": "抓不到財報時：warn=放行但標註、fail=直接剔除"
+    "max_pe": 20,
+    "max_pb": null,
+    "_max_pb": "原檔註解寫 PB < 3 但沒有實作，要啟用就填 3.0",
+    "missing_policy": "fail",
+    "_missing_policy": "抓不到財報時：fail=直接剔除（與原 SniperHunter 一致）、warn=放行但標註"
   },
 
   "chip": {
     "lookback_days": 5,
-    "_lookback_days": "看最近幾個交易日的三大法人買賣超",
     "investors": ["foreign", "trust"],
     "_investors": "計入哪些法人：foreign=外資、trust=投信、dealer=自營商",
     "min_net_lots": 0,
-    "_min_net_lots": "期間合計買超張數下限（> 這個值才算籌碼轉強）",
+    "_min_net_lots": "期間合計買超張數要大於這個值",
     "min_positive_days": 3,
     "_min_positive_days": "期間內至少幾天是買超",
-    "missing_policy": "warn"
+    "missing_policy": "warn",
+    "_missing_policy": "上櫃股不在 TWSE T86，預設放行但標註「?」"
   },
 
   "volatility": {
-    "lookback_days": 20,
-    "min_avg_range_pct": 0.02,
-    "_min_avg_range_pct": "近 N 日平均日內振幅 (高-低)/前收 下限，低於視為牛皮股排除",
-    "min_avg_turnover_twd": 50000000,
-    "_min_avg_turnover_twd": "近 N 日平均成交金額下限（新台幣），流動性太差也排除"
+    "atr_days": 20,
+    "min_atr_pct": 0.025,
+    "_min_atr_pct": "20 日 ATR / 股價 下限，低於視為牛皮股排除",
+    "volume_days": 5,
+    "min_avg_volume_lots": 2000,
+    "_min_avg_volume_lots": "5 日均量下限（張）",
+    "min_price": 15,
+    "max_price": 500,
+    "_price": "股價區間，配合每檔約 23 萬的分倉預算"
   },
 
-  "gate_buy_signal": true,
-  "_gate_buy_signal": "true = 沒通過波段濾網的股票，即使技術面信心度夠也只給 HOLD，不給 BUY"
+  "gate_buy_signal": false,
+  "_gate_buy_signal": "stock_monitor 用：true = 沒通過濾網的 BUY 降為 HOLD；false = 只顯示結果"
 }

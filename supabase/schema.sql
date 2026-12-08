@@ -42,3 +42,31 @@ create policy "anon read" on public.daily_macro_reports
 drop policy if exists "anon read" on public.stock_monitor_signals;
 create policy "anon read" on public.stock_monitor_signals
   for select to anon, authenticated using (true);
+
+-- ------------------------------------------------------------
+-- ai_swing_candidates：SniperHunter_Core.py 每日海選前 5 名
+-- 以 (scan_date, code) upsert；只用 service_role 寫入，不開放 anon 讀取
+-- ------------------------------------------------------------
+create table if not exists public.ai_swing_candidates (
+  scan_date              date not null,
+  code                   text not null,
+  name                   text,
+  close_price            numeric,
+  roe_pct                numeric,
+  fcf_million            numeric,
+  pe                     numeric,
+  pb                     numeric,
+  drawdown_52w_pct       numeric,
+  atr_pct                numeric,
+  vol_ratio              numeric,
+  chip_net_lots          bigint,
+  filter_summary         text,
+  suggested_shares       integer,
+  est_cost               bigint,
+  stop_loss_price        numeric,
+  trailing_trigger_price numeric,
+  score                  numeric,
+  created_at             timestamptz not null default now(),
+  primary key (scan_date, code)
+);
+alter table public.ai_swing_candidates enable row level security;

@@ -3,11 +3,11 @@
 """
 開明體系 - 波段進場濾網（Phase 2）
 
-四道量化濾網，全部通過才算「可列入波段觀察」：
-  1. 低基期   ：52 週位置偏低、離年線不遠，且已站上月線（開始轉強）
-  2. 基本面   ：ROE 夠高、自由現金流為正
-  3. 籌碼轉強 ：近 N 日外資＋投信合計買超，且多數日子是買超（TWSE T86）
-  4. 排除牛皮 ：近 N 日平均日內振幅與成交金額要夠
+四層量化漏斗，全部通過才算「可列入波段觀察」（預設門檻沿用 SniperHunter_Core.py）：
+  1. 低基期   ：距 52 週高點回檔 20%~45%、站穩季線，且站上月線或量比 >= 1.2（點火）
+  2. 基本面   ：ROE >= 15%、自由現金流 > 0、PE <= 20
+  3. 籌碼轉強 ：近 N 日外資＋投信合計買超，且多數日子是買超（TWSE T86，僅上市股）
+  4. 股性     ：ATR% >= 2.5%（排除牛皮）、5 日均量 >= 2000 張、股價 15~500 元
 
 門檻全部放在 config/swing_filter.json，任何一項設 null 即停用。
 技術面（1、4）用向量化計算，回測腳本 swing_backtest.py 直接共用同一份邏輯。
@@ -27,15 +27,21 @@ TW_TZ = timezone(timedelta(hours=8))
 CONFIG_PATH = Path(__file__).resolve().parent.parent / 'config' / 'swing_filter.json'
 
 DEFAULT_CONFIG = {
+    # 預設值與 SniperHunter_Core.py 原本寫死的門檻一致
     'low_base': {
-        'max_52w_position': 0.5,
-        'max_close_to_ma240': 1.15,
-        'require_close_above_ma20': True,
+        'min_drawdown_from_high': -0.45,
+        'max_drawdown_from_high': -0.20,
+        'require_close_above_ma60': True,
+        'ignition_min_vol_ratio': 1.2,
+        'max_52w_position': None,
+        'max_close_to_ma240': None,
     },
     'fundamental': {
-        'min_roe': 0.12,
+        'min_roe': 0.15,
         'require_positive_fcf': True,
-        'missing_policy': 'warn',
+        'max_pe': 20,
+        'max_pb': None,
+        'missing_policy': 'fail',
     },
     'chip': {
         'lookback_days': 5,
@@ -45,11 +51,14 @@ DEFAULT_CONFIG = {
         'missing_policy': 'warn',
     },
     'volatility': {
-        'lookback_days': 20,
-        'min_avg_range_pct': 0.02,
-        'min_avg_turnover_twd': 50_000_000,
+        'atr_days': 20,
+        'min_atr_pct': 0.025,
+        'volume_days': 5,
+        'min_avg_volume_lots': 2000,
+        'min_price': 15,
+        'max_price': 500,
     },
-    'gate_buy_signal': True,
+    'gate_buy_signal': False,
 }
 
 
@@ -74,46 +83,54 @@ def load_config(path: Optional[Path] = None) -> Dict:
 
 
 # ---------------------------------------------------------------------------
-# 技術面：低基期 + 排除牛皮（向量化，回測共用）
+# 技術面：低基期 + 點火 + 排除牛皮/流動性（向量化，回測共用）
 # ---------------------------------------------------------------------------
 
 def compute_technical_frame(hist: pd.DataFrame, cfg: Dict) -> pd.DataFrame:
     """
-    hist 需有 Open/High/Low/Close/Volume 欄位（yfinance 格式）。
+    hist 需有 High/Low/Close/Volume 欄位（yfinance 格式）。
     回傳每一天的指標與 low_base_ok / volatility_ok 布林欄位。
-    指標暖機期不足（例如上市未滿一年）的日子，對應條件為 False。
+    52 週高低點至少要 120 個交易日才算（與 SniperHunter 原本的 len>=120 一致）。
     """
     lb, vol = cfg['low_base'], cfg['volatility']
-    close = hist['Close']
+    close, high, low, volume = hist['Close'], hist['High'], hist['Low'], hist['Volume']
     out = pd.DataFrame(index=hist.index)
 
-    high_252 = hist['High'].rolling(252, min_periods=240).max()
-    low_252 = hist['Low'].rolling(252, min_periods=240).min()
-    span = (high_252 - low_252).where(lambda s: s > 0)
-    out['pos_52w'] = (close - low_252) / span
+    high_52w = high.rolling(252, min_periods=120).max()
+    low_52w = low.rolling(252, min_periods=120).min()
+    out['drawdown_from_high'] = close / high_52w - 1
+    out['pos_52w'] = (close - low_52w) / (high_52w - low_52w).where(lambda x: x > 0)
     out['ma20'] = close.rolling(20).mean()
+    out['ma60'] = close.rolling(60).mean()
     out['ma240'] = close.rolling(240).mean()
     out['close_to_ma240'] = close / out['ma240']
+    out['vol_ratio'] = volume / volume.rolling(20).mean()
 
-    n = int(vol.get('lookback_days') or 20)
     prev_close = close.shift(1)
-    out['avg_range_pct'] = ((hist['High'] - hist['Low']) / prev_close).rolling(n).mean()
-    out['avg_turnover'] = (close * hist['Volume']).rolling(n).mean()
+    tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
+    out['atr_pct'] = tr.rolling(int(vol.get('atr_days') or 20)).mean() / close
+    out['avg_volume_lots'] = volume.rolling(int(vol.get('volume_days') or 5)).mean() / 1000
+
+    def cond(val, fn):
+        return fn(val) if val is not None else True
 
     ok = pd.Series(True, index=hist.index)
-    if lb.get('max_52w_position') is not None:
-        ok &= out['pos_52w'] <= lb['max_52w_position']
-    if lb.get('max_close_to_ma240') is not None:
-        ok &= out['close_to_ma240'] <= lb['max_close_to_ma240']
-    if lb.get('require_close_above_ma20'):
-        ok &= close > out['ma20']
+    ok &= cond(lb.get('min_drawdown_from_high'), lambda v: out['drawdown_from_high'] >= v)
+    ok &= cond(lb.get('max_drawdown_from_high'), lambda v: out['drawdown_from_high'] <= v)
+    ok &= cond(lb.get('max_52w_position'), lambda v: out['pos_52w'] <= v)
+    ok &= cond(lb.get('max_close_to_ma240'), lambda v: out['close_to_ma240'] <= v)
+    if lb.get('require_close_above_ma60'):
+        ok &= close >= out['ma60']
+    # 點火：站上月線，或量能放大到 20 日均量的 N 倍
+    ok &= cond(lb.get('ignition_min_vol_ratio'),
+               lambda v: (close >= out['ma20']) | (out['vol_ratio'] >= v))
     out['low_base_ok'] = ok.fillna(False).astype(bool)
 
     ok = pd.Series(True, index=hist.index)
-    if vol.get('min_avg_range_pct') is not None:
-        ok &= out['avg_range_pct'] >= vol['min_avg_range_pct']
-    if vol.get('min_avg_turnover_twd') is not None:
-        ok &= out['avg_turnover'] >= vol['min_avg_turnover_twd']
+    ok &= cond(vol.get('min_atr_pct'), lambda v: out['atr_pct'] >= v)
+    ok &= cond(vol.get('min_avg_volume_lots'), lambda v: out['avg_volume_lots'] >= v)
+    ok &= cond(vol.get('min_price'), lambda v: close >= v)
+    ok &= cond(vol.get('max_price'), lambda v: close <= v)
     out['volatility_ok'] = ok.fillna(False).astype(bool)
     return out
 
@@ -139,12 +156,14 @@ def fetch_fundamentals(ticker) -> Dict:
     回傳 {'roe': float|None, 'fcf': float|None, 'source': str}。
     先用 info 的現成數字，缺的再由年報自己算。
     """
-    roe = fcf = None
+    roe = fcf = pe = pb = None
     source = []
     try:
         info = ticker.info or {}
         roe = info.get('returnOnEquity')
         fcf = info.get('freeCashflow')
+        pe = info.get('trailingPE')
+        pb = info.get('priceToBook')
         if roe is not None or fcf is not None:
             source.append('info')
     except Exception as e:
@@ -178,6 +197,8 @@ def fetch_fundamentals(ticker) -> Dict:
     return {
         'roe': float(roe) if roe is not None else None,
         'fcf': float(fcf) if fcf is not None else None,
+        'pe': float(pe) if pe is not None else None,
+        'pb': float(pb) if pb is not None else None,
         'source': '+'.join(source) or '無',
     }
 
@@ -290,12 +311,14 @@ def evaluate(stock_code: str, hist: pd.DataFrame, cfg: Dict,
     tech = compute_technical_frame(hist, cfg)
     last = tech.iloc[-1]
 
-    # 1. 低基期
-    if pd.isna(last['pos_52w']) or pd.isna(last['ma240']):
-        checks.append({'name': '低基期', 'ok': False, 'detail': '上市未滿一年，無法判斷基期'})
+    # 1. 低基期 + 點火
+    if pd.isna(last['drawdown_from_high']) or pd.isna(last['ma60']):
+        checks.append({'name': '低基期', 'ok': False, 'detail': '日線不足 120 天，無法判斷基期'})
     else:
-        detail = (f"52週位置{last['pos_52w']:.0%}、離年線{last['close_to_ma240'] - 1:+.0%}"
-                  f"、{'站上' if hist['Close'].iloc[-1] > last['ma20'] else '跌破'}月線")
+        c = hist['Close'].iloc[-1]
+        detail = (f"距52週高點{last['drawdown_from_high']:+.0%}、"
+                  f"{'站上' if c >= last['ma60'] else '跌破'}季線、"
+                  f"{'站上' if c >= last['ma20'] else '跌破'}月線、量比{last['vol_ratio']:.1f}")
         checks.append({'name': '低基期', 'ok': bool(last['low_base_ok']), 'detail': detail})
 
     # 2. 基本面
@@ -317,7 +340,18 @@ def evaluate(stock_code: str, hist: pd.DataFrame, cfg: Dict,
                 parts.append('FCF無資料')
             else:
                 subs.append(fcf > 0)
-                parts.append(f"FCF {fcf / 1e8:+,.0f}億")
+                parts.append(f"FCF {fcf / 1e8:+,.1f}億")
+        for key, label in (('pe', 'PE'), ('pb', 'PB')):
+            limit = fc.get(f'max_{key}')
+            if limit is None:
+                continue
+            v = fundamentals.get(key)
+            if v is None:
+                subs.append(missing)
+                parts.append(f'{label}無資料')
+            else:
+                subs.append(0 < v <= limit)  # 虧損（PE<=0）也不收
+                parts.append(f"{label} {v:.1f}")
         ok = False if False in subs else (None if None in subs else True)
         checks.append({'name': '基本面', 'ok': ok, 'detail': '、'.join(parts) or '未啟用'})
 
@@ -339,12 +373,13 @@ def evaluate(stock_code: str, hist: pd.DataFrame, cfg: Dict,
             checks.append({'name': '籌碼', 'ok': bool(ok),
                            'detail': f"{who}近{len(chip_series)}日 {total:+,}張、買超{pos_days}天"})
 
-    # 4. 排除牛皮
-    if pd.isna(last['avg_range_pct']):
-        checks.append({'name': '振幅', 'ok': False, 'detail': '資料不足'})
+    # 4. 排除牛皮 / 流動性 / 價格帶
+    if pd.isna(last['atr_pct']):
+        checks.append({'name': '股性', 'ok': False, 'detail': '資料不足'})
     else:
-        checks.append({'name': '振幅', 'ok': bool(last['volatility_ok']),
-                       'detail': f"日均振幅{last['avg_range_pct']:.1%}、日均成交{last['avg_turnover'] / 1e8:.1f}億"})
+        checks.append({'name': '股性', 'ok': bool(last['volatility_ok']),
+                       'detail': f"ATR {last['atr_pct']:.1%}、5日均量{last['avg_volume_lots']:,.0f}張、"
+                                 f"股價{hist['Close'].iloc[-1]:.1f}"})
 
     passed = all(c['ok'] is not False for c in checks)
     marks = ' '.join(f"{c['name']}{'✓' if c['ok'] else ('?' if c['ok'] is None else '✗')}" for c in checks)
@@ -367,7 +402,7 @@ def fetch_history(stock_code: str, period: str = '2y'):
     for suffix in ('.TW', '.TWO'):
         try:
             t = yf.Ticker(f"{stock_code}{suffix}")
-            h = t.history(period=period, auto_adjust=False).dropna(subset=['Close'])
+            h = t.history(period=period).dropna(subset=['Close'])
             if not h.empty:
                 return t, h
         except Exception as e:
