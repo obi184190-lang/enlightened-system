@@ -21,13 +21,15 @@
 
 ## Capafy 上託管的金鑰
 
-在 Capafy 審核頁的「金鑰託管」設定，值只存在 Capafy，不在本儲存庫。
+在 Capafy 審核頁的「Agent 工作區」設定，值只存在 Capafy，不在本儲存庫。v1.0.1 起分兩種放法：
 
-| 名稱 | 內容 |
-|---|---|
-| `ANTHROPIC_API_KEY` | Claude Console 的 `capafy-agent` 金鑰，服務網域 `https://api.anthropic.com` |
-| `SUPABASE_URL` | `https://ejxemwuxkcqtsubzggxm.supabase.co` |
-| `SUPABASE_ANON_KEY` | Supabase 的 **publishable** 金鑰（`sb_publishable_...`） |
+| 名稱 | 放在哪 | 內容 |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | 託管 Key（LLM 設定） | Claude Console 的 `capafy-agent` 金鑰，服務網域 `https://api.anthropic.com`，模型 Haiku 4.5 |
+| `SUPABASE_URL` | 環境變數與通用設定・容器注入 | `https://ejxemwuxkcqtsubzggxm.supabase.co` |
+| `SUPABASE_ANON_KEY` | 環境變數與通用設定・容器注入 | Supabase 的 **publishable** 金鑰（`sb_publishable_...`） |
+
+Supabase 兩筆**不要**用「新增託管 Key」（URL + Key 組合）：那種方式容器裡只有佔位值，`apikey` 標頭不會被換成真金鑰，Supabase 回 401 Invalid API key（v1.0.0 就是這樣壞的）。publishable 金鑰本來就是公開金鑰，用容器注入即可。
 
 **Capafy 絕對不要放 `sb_secret_` 或 service_role 金鑰。** Agent 只需要唯讀權限。
 
@@ -73,13 +75,18 @@ Claude Console 的 API 金鑰：日報用 `taiwan-stock-bot`，Capafy Agent 用 
 | 「Agent 工作區」一直紅色 | 資料分享聲明的「AI 服務提供方」是必填 |
 | 切到 Codex 執行環境就要 OpenAI 金鑰 | 維持 claude-sdk |
 | 金鑰出現在截圖或聊天裡 | 立刻依上面的順序換掉 |
+| v1.0.0 上線後查詢回 Supabase 401 Invalid API key | Supabase 改放「容器注入」環境變數（見上），v1.0.1 修正；程式在 401/403 時會附上金鑰類型（不含內容）方便排查 |
+| 新增金鑰時瀏覽器自動填入 `https://api.anthropic.com` 和 Anthropic 金鑰 | 每個欄位先 Ctrl+A 清空再填；誤存的卡片用垃圾桶刪掉，「未勾選的密鑰」不要按重新勾選 |
+| 「版本」分頁一直紅色 | 更新日誌每個語言（繁體中文主要、英文）都要填 |
+| 測試執行請 Agent 印出環境變數會被拒絕 | 正常的安全行為，改看程式錯誤訊息裡的金鑰類型 |
 
 ## 待辦（2026-12-05）
 
 - [x] 儲值 Anthropic（2026-12-06）：已加值約 US$10，啟用自動儲值（低於 US$5 補回 US$20），每月支出上限 US$50。
 - [x] 修 `stock_monitor_signals` 欄位型別（2026-12-06）：線上 `confidence` 原本是 integer，已改成 numeric；Stock Monitor #464 確認「6 檔訊號已 upsert」。線上表另有 `id` 主鍵與 `stock_code` 唯一鍵，`data_date` 為 text。
 - [x] RLS 複檢（2026-12-06）：兩張表都已開啟 RLS，各只有一條 `SELECT to public` 政策，沒有 INSERT／UPDATE／DELETE。
-- [ ] 審核通過後上傳 v1.0.1：技能已加上「資料基準」開頭與查無個股的引導（同 Agent ID，`publish-init` 重新走一次）。
+- [x] 上傳 v1.0.1（2026-12-08 已送審，自動發佈）：Supabase 改容器注入、資料基準開頭、查無個股引導、中文股名查詢、JWT 才加 Bearer。
+- [ ] v1.0.1 通過後實測「2330 台積電最新訊號？」，應看到 12/04 或更新的資料與免責聲明。
 - [ ] 審核通過後更新歡迎訊息（3 個引導範例）；「關於你」可隨時填。
 - [ ] 等創作者認證與 Agent 審核結果（Email 通知）。
 - [ ] 上架後用試用期實測：日報重點、個股訊號、BUY 清單；確認回覆附免責聲明。
