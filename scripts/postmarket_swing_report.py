@@ -11,6 +11,8 @@
 資金紀律（寫死在程式，不給參數關掉）：
   - 純現股波段，禁止現沖、禁止融資
   - 單筆最大虧損 -8%（硬性停損 = 進場價 × 0.92）
+  - 最多同時持有 3 檔，每檔預算 = 總資金 × 70% ÷ 3（100 萬約 23.3 萬）
+  - 獲利 +15% 啟動移動停利，自最高收盤回檔 7% 出清
 
 資料來源：
   - 觀察名單：stocks.txt（或 STOCKS_OVERRIDE）
@@ -22,8 +24,7 @@
   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY   讀持股、存一份完整報告
   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID       推送
   POSITIONS_JSON   [{"stock_code":"2330","entry_price":1000,"shares":1000,"entry_date":"2026-11-20"}]
-  ACCOUNT_CAPITAL  帳戶總資金（元），設定後才會算建議張數
-  RISK_PER_TRADE   每筆可承受虧損占總資金比例，預設 0.01（1%）
+  ACCOUNT_CAPITAL  帳戶總資金（元），預設 1,000,000；70% 為核心波段池，平分 3 檔
   FORCE_RUN=1      休市日也照樣產出（手動測試用）
   DRY_RUN=1        只印出訊息，不推送、不寫 Supabase
 """
@@ -45,10 +46,11 @@ TW_TZ = timezone(timedelta(hours=8))
 
 # ── 資金風控憲法（Phase 1）──────────────────────────────────────────
 HARD_STOP_PCT = 0.08           # 單筆最大虧損 -8%
-TRAIL_ACTIVATE_GAIN = 0.10     # 最高收盤 ≥ 進場價 +10% 才啟動移動停利
-TRAIL_MIN_PCT = 0.05           # 移動停利回檔幅度下限 5%
-TRAIL_MAX_PCT = 0.10           # 上限 10%
-TRAIL_ATR_MULT = 2.0           # 回檔幅度 = 2 × ATR(14)%，再夾在上下限之間
+TRAIL_ACTIVATE_GAIN = 0.15     # 最高收盤 ≥ 進場價 +15% 才啟動移動停利
+TRAIL_DRAWDOWN = 0.07          # 自最高收盤回檔 7% 出清
+DEFAULT_CAPITAL = 1_000_000    # 總資金預設 100 萬
+CORE_POOL_RATIO = 0.70         # 70% 核心波段現股池
+MAX_POSITIONS = 3              # 最多同時持有 3 檔
 
 # ── 波段濾網（Phase 2 會再升級，先放最小可用版本）────────────────────
 LOW_BASE_MAX = 0.60            # 52 週位階 ≤ 60% 視為低基期
@@ -125,7 +127,13 @@ def compute_metrics(hist) -> Optional[Dict]:
 
 
 def trail_pct_for(atr_pct: float) -> float:
-    return min(TRAIL_MAX_PCT, max(TRAIL_MIN_PCT, TRAIL_ATR_MULT * atr_pct))
+    # 固定回檔 7%（依風控憲法），保留參數方便日後改用 ATR
+    return TRAIL_DRAWDOWN
+
+
+def per_stock_budget() -> float:
+    capital = float(os.getenv('ACCOUNT_CAPITAL') or DEFAULT_CAPITAL)
+    return capital * CORE_POOL_RATIO / MAX_POSITIONS
 
 
 def evaluate_candidate(code: str, name: str, m: Dict, foreign_net: Optional[int]) -> Dict:
@@ -150,20 +158,20 @@ def evaluate_candidate(code: str, name: str, m: Dict, foreign_net: Optional[int]
         'hard_stop': hard_stop,
         'trail_pct': trail_pct_for(m['atr_pct']),
         'gap_pct': trigger / m['close'] - 1,
+        'trail_activate_at': round_tick(trigger * (1 + TRAIL_ACTIVATE_GAIN), up=True),
     }
 
 
-def position_size(entry: float, stop: float) -> Optional[str]:
-    capital = float(os.getenv('ACCOUNT_CAPITAL') or 0)
-    if capital <= 0 or entry <= stop:
-        return None
-    risk = capital * float(os.getenv('RISK_PER_TRADE') or 0.01)
-    shares = int(risk / (entry - stop))
-    shares = min(shares, int(capital / entry))  # 純現股：不得超過現金可買
+def position_size(entry: float) -> Optional[str]:
+    """每檔預算內可買的現股數量（優先整張，剩餘預算買零股）。"""
+    budget = per_stock_budget()
+    shares = int(budget // entry)
     lots, odd = divmod(shares, 1000)
-    if lots:
-        return f'{lots} 張' + (f'＋{odd} 股' if odd else '')
-    return f'{odd} 股（零股）' if odd else '資金不足 1 股'
+    cost = shares * entry
+    if not shares:
+        return '預算不足 1 股'
+    text = (f'{lots} 張' if lots else '') + (f'＋{odd} 股' if lots and odd else (f'{odd} 股（零股）' if odd else ''))
+    return f'{text}（約 {cost:,.0f} 元）'
 
 
 def evaluate_position(pos: Dict, hist, m: Dict) -> Dict:
@@ -256,7 +264,11 @@ def build_report(today: str, candidates: List[Dict], near: List[Dict],
                  positions: List[Dict], t86_date: Optional[str]) -> str:
     L = []
     L.append(f'🌙 盤後波段戰情室 {today}')
-    L.append('紀律：純現股｜禁現沖｜禁融資｜單筆停損 -8%')
+    L.append('紀律：純現股｜禁現沖｜禁融資｜單筆停損 -8%｜+15% 啟動移動停利、回檔 7% 出清')
+    open_slots = max(0, MAX_POSITIONS - len(positions))
+    L.append(f'持股 {len(positions)}/{MAX_POSITIONS} 檔｜每檔預算 {per_stock_budget():,.0f} 元｜可新增 {open_slots} 檔')
+    if len(positions) > MAX_POSITIONS:
+        L.append(f'🚨 持股超過 {MAX_POSITIONS} 檔上限，先處理最弱部位，不得新增')
     L.append('')
 
     # 1. 持股
@@ -288,9 +300,9 @@ def build_report(today: str, candidates: List[Dict], near: List[Dict],
         L.append(f"  {flags}")
         L.append(f"  52週位階 {m['position52']:.0%}｜振幅 {m['amplitude20']:.1%}｜外資 "
                  + (f'{fn:+,}張' if fn is not None else '無資料'))
-        size = position_size(c['trigger'], c['hard_stop'])
+        size = position_size(c['trigger'])
         L.append(f"  觸價 {fmt_price(c['trigger'])}（距今 {c['gap_pct']:+.1%}）→ 停損 {fmt_price(c['hard_stop'])}"
-                 + (f"｜建議 {size}" if size else ''))
+                 + f"｜建議 {size}")
     if near:
         L.append(' 接近名單：' + '、'.join(f"{c['code']}{c['name']}[{c['passed']}/4]" for c in near))
     if t86_date:
@@ -309,10 +321,12 @@ def build_report(today: str, candidates: List[Dict], near: List[Dict],
             rows.append(f"{p['code']} 賣出｜移動停利：自高點回檔 {p['trail_pct']:.0%}（基準 {fmt_price(p['highest'])}）")
         else:
             rows.append(f"{p['code']} 賣出｜觸價啟動移動停利：≥ {fmt_price(p['trail_activate_at'])} 後回檔 {p['trail_pct']:.0%}")
-    for c in candidates:
+    if candidates and not open_slots:
+        rows.append(f'持股已滿 {MAX_POSITIONS} 檔，今晚不掛買進單')
+    for c in candidates[:open_slots]:
         rows.append(f"{c['code']} 買進｜觸價：成交價 ≥ {fmt_price(c['trigger'])}，限價 {fmt_price(c['limit'])}，現股")
         rows.append(f"{c['code']} 成交後｜停損 ≤ {fmt_price(c['hard_stop'])} 市價賣；"
-                    f"漲 10% 後啟動移動停利回檔 {c['trail_pct']:.0%}")
+                    f"≥ {fmt_price(c['trail_activate_at'])}（+15%）後啟動移動停利回檔 {c['trail_pct']:.0%}")
     if not rows:
         rows.append('無需掛單')
     L.extend(' ' + r for r in rows)

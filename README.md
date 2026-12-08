@@ -638,7 +638,8 @@ on:
 
 `.github/workflows/postmarket-swing.yml` 每個交易日台北 16:30 執行 `scripts/postmarket_swing_report.py`，推送一則 Telegram：
 
-1. **已持有部位**：硬性停損（成本 −8%）、移動停利（最高收盤 ≥ 成本 +10% 後啟動，回檔 2×ATR%，夾在 5%～10%）、今日是否已跌破。
+1. **已持有部位**：硬性停損（成本 −8%）、移動停利（最高收盤 ≥ 成本 +15% 後啟動，自高點回檔 7% 出清）、今日是否已跌破。
+   資金規則：最多 3 檔，每檔預算 = 總資金 × 70% ÷ 3（100 萬約 23.3 萬），持股滿 3 檔不掛買進單。
 2. **明日波段觀察清單**：stocks.txt 中「多頭排列（收盤 > MA20 > MA60）」且四項條件（多頭排列／52 週位階 ≤ 60%／20 日均振幅 ≥ 1.5%／外資買超）過三項。
 3. **券商條件單參數表**：觸價進場（近 20 日高點 +1 檔，限價再 +2 檔）、硬性停損、移動停利，價格已依台股跳動單位取整。
 
@@ -648,4 +649,4 @@ on:
 - Supabase `swing_positions`（見 `supabase/schema.sql`，進場時新增一列，出場把 `active` 改 false），或
 - GitHub Secret `POSITIONS_JSON`：`[{"stock_code":"2330","entry_price":1000,"shares":1000,"entry_date":"2026-11-20"}]`
 
-選填：Secret `ACCOUNT_CAPITAL`（總資金，設定後顯示建議張數）、Variable `RISK_PER_TRADE`（預設 0.01）。手動測試：Actions → 盤後波段戰情室 → Run workflow，勾選 dry_run / force_run。
+選填：Secret `ACCOUNT_CAPITAL`（總資金，預設 1,000,000，用來算每檔預算與建議張數）。手動測試：Actions → 盤後波段戰情室 → Run workflow，勾選 dry_run / force_run。
