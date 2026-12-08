@@ -63,10 +63,18 @@ def describe_bad_url(url: str) -> str:
     return f"SUPABASE_URL 格式不正確（開頭 scheme: {scheme!r}，長度 {len(url)}），應為 https://<專案ID>.supabase.co"
 
 
+def _looks_like_jwt(key: str) -> bool:
+    parts = key.split('.')
+    return key.startswith('eyJ') and len(parts) == 3 and all(parts)
+
+
 def build_headers(key: str) -> dict:
-    # 新版 sb_publishable_ / sb_secret_ 金鑰不是 JWT，只能放 apikey 標頭；舊版 JWT 需另外帶 Bearer
+    # 只有舊版 anon JWT（eyJ...）才另外帶 Authorization: Bearer。
+    # 新版 sb_publishable_ 金鑰不是 JWT，放進 Bearer 會被 Supabase 拒絕；
+    # 在 Capafy 執行時環境變數拿到的是代管佔位值，由平台代理換成真正金鑰，
+    # 因此也只能放 apikey 標頭，不能依開頭判斷成 JWT。
     headers = {'apikey': key, 'Accept': 'application/json'}
-    if not key.startswith(('sb_publishable_', 'sb_secret_')):
+    if _looks_like_jwt(key):
         headers['Authorization'] = f'Bearer {key}'
     return headers
 
