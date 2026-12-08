@@ -70,3 +70,18 @@ create table if not exists public.ai_swing_candidates (
   primary key (scan_date, code)
 );
 alter table public.ai_swing_candidates enable row level security;
+-- 《盤後波段戰情室》持股部位（Phase 3）
+-- 進場後新增一列，出場後把 active 改成 false。
+-- 不開放 anon 讀取：只有 service_role / sb_secret_ 金鑰（GitHub Actions）能讀寫
+create table if not exists public.swing_positions (
+  id          bigint generated always as identity primary key,
+  stock_code  text        not null,
+  stock_name  text,
+  entry_price numeric     not null,          -- 成交均價
+  shares      integer     not null,          -- 股數（1 張 = 1000）
+  entry_date  date        not null,          -- 移動停利從這天起算最高收盤
+  active      boolean     not null default true,
+  note        text,
+  created_at  timestamptz not null default now()
+);
+alter table public.swing_positions enable row level security;
