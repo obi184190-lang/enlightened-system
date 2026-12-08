@@ -1,0 +1,36 @@
+# ============================================================
+# 開明體系 Phase 1 —— 帳戶與資金風控憲法
+# ------------------------------------------------------------
+# 所有訊號、停損價、移動停利價、建議張數都從這份檔案讀取。
+# 改數字就改這裡，程式碼不寫死任何風控參數。
+#
+# 「憲法條款」有硬性上下限（見 scripts/risk_rules.py 的 HARD_LIMITS），
+# 若設定值超出範圍或試圖開放融資／當沖，程式會直接拒絕啟動。
+# ============================================================
+
+version: 1
+
+# ---- 一、資金配置 ----
+capital:
+  total: 1000000          # 預設 100 萬；實際資金請設 GitHub Secret ACCOUNT_CAPITAL（repo 為公開）
+  core_pool_ratio: 0.70   # 70% 為核心波段現股池（其餘 30% 為現金預備）
+  max_positions: 3        # 核心池最多同時持有 3 檔
+  lot_size: 1000          # 台股一張 = 1000 股，建議張數只取整張
+  # 每檔預算 = total × core_pool_ratio ÷ max_positions ≈ 233,333 元（自動計算）
+
+# ---- 二、帳戶紀律（只能是 false，設成 true 會拒絕啟動）----
+account:
+  allow_margin: false     # 禁止融資（純現股波段池）
+  allow_short: false      # 禁止融券放空
+  allow_day_trade: false  # 禁止現股當沖：買進當日不得賣出
+
+# ---- 三、出場規則 ----
+exit:
+  hard_stop_loss_pct: -0.08      # 單筆硬停損：成本 -8% 無條件出場
+  trailing_trigger_pct: 0.15     # 獲利 +15% 啟動移動停利
+  trailing_drawdown_pct: 0.07    # 啟動後自最高收盤價回檔 7% 出清
+
+# ---- 四、持有部位 ----
+# 持股不寫進 repo（公開）。來源依序：Supabase swing_positions（active=true）→
+# GitHub Secret POSITIONS_JSON → 本機 positions.yaml（已 gitignore）。
+# 系統每次執行會逐檔檢查停損／移動停利與違規。
