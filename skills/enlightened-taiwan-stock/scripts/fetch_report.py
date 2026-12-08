@@ -79,6 +79,17 @@ def build_headers(key: str) -> dict:
     return headers
 
 
+def describe_key_kind(key: str) -> str:
+    # 只回報金鑰「類型」，不輸出任何金鑰內容，方便排查平台是否給了佔位值
+    if key.startswith('sb_publishable_'):
+        return 'publishable 金鑰'
+    if key.startswith('sb_secret_'):
+        return 'secret 金鑰（不應出現在此）'
+    if _looks_like_jwt(key):
+        return '舊版 JWT 金鑰'
+    return '非 Supabase 格式（可能是平台佔位值，請改用容器注入環境變數）'
+
+
 def query(table: str, params: dict) -> list:
     url = normalize_supabase_url(os.getenv('SUPABASE_URL'))
     key = (os.getenv('SUPABASE_ANON_KEY') or '').strip()
@@ -92,7 +103,8 @@ def query(table: str, params: dict) -> list:
     except requests.RequestException as e:
         sys.exit(f'錯誤：無法連線 Supabase：{e}')
     if resp.status_code != 200:
-        sys.exit(f'錯誤：Supabase 回應 {resp.status_code}：{resp.text[:300]}')
+        hint = f'（金鑰類型：{describe_key_kind(key)}）' if resp.status_code in (401, 403) else ''
+        sys.exit(f'錯誤：Supabase 回應 {resp.status_code}{hint}：{resp.text[:300]}')
     return resp.json()
 
 
