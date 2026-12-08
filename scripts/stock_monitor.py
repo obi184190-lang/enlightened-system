@@ -31,6 +31,14 @@ except ImportError as e:
     print("⚠️ 系統將以 Phase 4 模式運行")
     PHASE_5_2_3_ENABLED = False
 
+# 波段進場濾網（Phase 2：低基期 + ROE/FCF + 籌碼轉強 + 排除牛皮）
+try:
+    import swing_filter
+    SWING_FILTER_ENABLED = True
+except ImportError as e:
+    print(f"⚠️ 波段濾網模組未找到: {e}")
+    SWING_FILTER_ENABLED = False
+
 # 環境變數
 SUPABASE_URL = os.getenv('SUPABASE_URL')
 SUPABASE_ANON_KEY = os.getenv('SUPABASE_ANON_KEY')
@@ -430,6 +438,17 @@ def main():
             print("⚠️ 降級為 Phase 4 模式")
             PHASE_5_2_3_ENABLED = False
 
+    # 波段濾網：設定與近 N 日法人籌碼（整批抓一次）
+    swing_cfg = None
+    chip_history = None
+    if SWING_FILTER_ENABLED:
+        try:
+            swing_cfg = swing_filter.load_config()
+            chip_history = swing_filter.ChipHistory(days=int(swing_cfg['chip'].get('lookback_days') or 5))
+        except Exception as e:
+            print(f"⚠️ 波段濾網初始化失敗，本次略過: {e}")
+            swing_cfg = None
+
     print("\n" + "=" * 60)
     print("📈 開始分析股票...")
     print("=" * 60)
@@ -471,6 +490,27 @@ def main():
             confidence, logic_parts = calculate_confidence_phase4(stock_data)
             message = format_message_phase4(stock_code, stock_name, price, confidence, logic_parts)
             signal_type = 'BUY' if confidence >= 0.50 else 'HOLD'
+
+        # 波段濾網：附在訊息後；gate_buy_signal=true 時，沒通過就把 BUY 降為 HOLD
+        swing_result = None
+        if swing_cfg is not None:
+            try:
+                ticker, hist_long = swing_filter.fetch_history(stock_code, period='2y')
+                if hist_long is not None:
+                    fundamentals = swing_filter.fetch_fundamentals(ticker)
+                    chip_series = chip_history.daily_net(stock_code, swing_cfg['chip']['investors'])
+                    swing_result = swing_filter.evaluate(stock_code, hist_long, swing_cfg,
+                                                         fundamentals, chip_series)
+                    print(f"🧭 {stock_code} 波段濾網: {'通過' if swing_result['passed'] else '未通過'} "
+                          f"({swing_result['summary']})")
+            except Exception as e:
+                print(f"⚠️ {stock_code} 波段濾網計算失敗: {e}")
+        if swing_result is not None:
+            message += swing_filter.format_block(swing_result)
+            logic_parts.append(f"波段濾網:{swing_result['summary']}")
+            if signal_type == 'BUY' and not swing_result['passed'] and swing_cfg.get('gate_buy_signal'):
+                signal_type = 'HOLD'
+                message += " ⛔ 技術面雖達 BUY，但未通過波段濾網 → 降為 HOLD\n"
 
         stock_messages.append((stock_code, signal_type, confidence, price, message))
 

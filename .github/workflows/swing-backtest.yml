@@ -1,0 +1,47 @@
+name: Swing Filter Backtest
+# 波段濾網回測：手動執行，或推送到 feature/swing-filter 分支且改到濾網相關檔案時自動跑
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: '回測起始日'
+        required: false
+        default: '2019-01-01'
+      codes:
+        description: '指定股票（逗號分隔），留空用內建 50 檔'
+        required: false
+        default: ''
+  push:
+    branches: ['feature/swing-filter']
+    paths:
+      - 'scripts/swing_filter.py'
+      - 'scripts/swing_backtest.py'
+      - 'config/swing_filter.json'
+      - '.github/workflows/swing-backtest.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas yfinance tabulate requests
+      - name: Run backtest
+        env:
+          START: ${{ github.event.inputs.start || '2019-01-01' }}
+          CODES: ${{ github.event.inputs.codes || '' }}
+        run: |
+          python scripts/swing_backtest.py --start "$START" --codes "$CODES" --out backtest_out
+          cat backtest_out/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swing-backtest
+          path: backtest_out/
