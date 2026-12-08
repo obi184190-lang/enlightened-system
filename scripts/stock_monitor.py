@@ -307,6 +307,44 @@ def peak_close_since(closes, entry_date) -> Optional[float]:
         return None
 
 
+def load_positions_from_sources():
+    """
+    持股來源（repo 公開，不 commit 持股）：
+      1. Supabase swing_positions（active = true，需 service role 金鑰）
+      2. GitHub Secret POSITIONS_JSON
+      3. 本機 positions.yaml（gitignore）
+    """
+    key = SUPABASE_SERVICE_ROLE_KEY
+    if SUPABASE_URL and key:
+        try:
+            resp = requests.get(
+                f'{SUPABASE_URL.rstrip("/")}/rest/v1/swing_positions',
+                headers={'apikey': key, 'Authorization': f'Bearer {key}'},
+                params={'select': '*', 'active': 'eq.true'},
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                rows = resp.json()
+                print(f"✅ Supabase swing_positions：{len(rows)} 筆持股")
+                return rr.parse_positions(rows)
+            print(f"⚠️ 讀取 swing_positions 失敗: {resp.status_code} {resp.text[:200]}")
+        except rr.RiskRuleError:
+            raise
+        except Exception as e:
+            print(f"⚠️ 讀取 swing_positions 錯誤: {e}")
+
+    raw = (os.getenv('POSITIONS_JSON') or '').strip()
+    if raw:
+        try:
+            rows = json.loads(raw)
+            print(f"✅ POSITIONS_JSON：{len(rows)} 筆持股")
+            return rr.parse_positions(rows)
+        except json.JSONDecodeError as e:
+            print(f"⚠️ POSITIONS_JSON 不是合法 JSON: {e}")
+
+    return rr.load_positions()
+
+
 def build_positions_section(rules, positions, data_by_code) -> str:
     """持有部位：硬停損／移動停利價位與違規標示"""
     if not positions:
@@ -347,7 +385,7 @@ def main():
 
     # Phase 1 風控憲法：讀不到或違規直接中止（寧可不推，也不推錯的停損價）
     rules = rr.load_rules()
-    positions = rr.load_positions()
+    positions = load_positions_from_sources()
     print(f"🛡️ 風控憲法: 每檔預算 {rules.per_position_budget:,}，硬停損 {rules.hard_stop_loss_pct:.0%}，持有 {len(positions)} 檔")
     for pos in positions:
         if pos.name and pos.code not in STOCK_NAMES:

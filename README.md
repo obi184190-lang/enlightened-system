@@ -152,7 +152,9 @@ CREATE TABLE trade_logs (
 - 🚫 純現股：禁止融資、融券與當沖（設定檔改成 true 會拒絕啟動）
 - 🛑 硬停損: 買入價 × 0.92 (-8%)
 - 🎯 移動停利: 獲利 +15% 啟動，之後自最高收盤價回檔 7% 出清
-- 📌 持有部位寫在 `positions.yaml`，每次推播會列出停損／移動停利價位與違規標示
+- 📌 持有部位來自 Supabase `swing_positions` 或 Secret `POSITIONS_JSON`（repo 公開，不 commit 持股），每次推播列出停損／移動停利價位與違規標示
+- 💵 實際資金請設 Secret `ACCOUNT_CAPITAL`，未設定時用預設 100 萬
+- 停損價一律往上取到升降單位，確保實際虧損不超過 -8%
 
 **分級告警**:
 - 🔴 強烈買入: 信心度 ≥ 70%

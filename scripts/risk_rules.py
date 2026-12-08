@@ -38,6 +38,27 @@ FORBIDDEN_FLAGS = ('allow_margin', 'allow_short', 'allow_day_trade')
 
 EPS = 1e-9
 
+
+def tick_size(price: float) -> float:
+    """台股升降單位"""
+    if price < 10:
+        return 0.01
+    if price < 50:
+        return 0.05
+    if price < 100:
+        return 0.1
+    if price < 500:
+        return 0.5
+    if price < 1000:
+        return 1.0
+    return 5.0
+
+
+def round_tick_up(price: float) -> float:
+    """往上取到合法跳動單位：停損價往上取，確保實際虧損不超過設定值"""
+    t = tick_size(price)
+    return round(math.ceil(price / t - EPS) * t, 2)
+
 # 出場動作
 HOLD = 'HOLD'
 STOP_LOSS = 'STOP_LOSS'
@@ -67,14 +88,15 @@ class RiskRules:
         return int(self.total_capital * self.core_pool_ratio / self.max_positions)
 
     # ---------- 價位計算 ----------
+    # 價位皆往上取到升降單位，可直接填入券商條件單
     def stop_loss_price(self, entry_price: float) -> float:
-        return round(entry_price * (1 + self.hard_stop_loss_pct), 2)
+        return round_tick_up(entry_price * (1 + self.hard_stop_loss_pct))
 
     def trailing_trigger_price(self, entry_price: float) -> float:
-        return round(entry_price * (1 + self.trailing_trigger_pct), 2)
+        return round_tick_up(entry_price * (1 + self.trailing_trigger_pct))
 
     def trailing_stop_price(self, peak_price: float) -> float:
-        return round(peak_price * (1 - self.trailing_drawdown_pct), 2)
+        return round_tick_up(peak_price * (1 - self.trailing_drawdown_pct))
 
     # ---------- 部位大小 ----------
     def suggested_shares(self, price: float) -> int:
@@ -108,8 +130,10 @@ def parse_rules(data: Dict) -> RiskRules:
         if account.get(flag, False) is not False:
             raise RiskRuleError(f'account.{flag} 必須為 false：風控憲法禁止融資、融券與當沖')
 
+    # 實際資金不進 repo（公開）：GitHub Secret ACCOUNT_CAPITAL 優先於設定檔預設值
+    total = os.getenv('ACCOUNT_CAPITAL') or _require(capital, 'total', 'capital')
     rules = RiskRules(
-        total_capital=float(_require(capital, 'total', 'capital')),
+        total_capital=float(total),
         core_pool_ratio=float(_require(capital, 'core_pool_ratio', 'capital')),
         max_positions=int(_require(capital, 'max_positions', 'capital')),
         lot_size=int(capital.get('lot_size', 1000)),
@@ -174,12 +198,12 @@ def parse_positions(data) -> List[Position]:
     for i, it in enumerate(items):
         try:
             out.append(Position(
-                code=str(it['code']).strip(),
+                code=str(it.get('code') or it['stock_code']).strip(),
                 entry_price=float(it['entry_price']),
                 shares=int(it['shares']),
                 entry_date=_to_date(it.get('entry_date')),
                 margin=bool(it.get('margin', False)),
-                name=str(it.get('name', '') or ''),
+                name=str(it.get('name') or it.get('stock_name') or ''),
             ))
         except (KeyError, TypeError, ValueError) as e:
             raise RiskRuleError(f'positions.yaml 第 {i + 1} 筆格式錯誤: {e}')
@@ -187,7 +211,11 @@ def parse_positions(data) -> List[Position]:
 
 
 def load_positions(path: Optional[os.PathLike] = None) -> List[Position]:
-    """讀取持有部位；檔案不存在視為空倉"""
+    """
+    讀取本機 positions.yaml（已列入 .gitignore，不進公開 repo）；檔案不存在視為空倉。
+    GitHub Actions 上的持股來源是 Supabase swing_positions 或 Secret POSITIONS_JSON，
+    由 stock_monitor.load_positions_from_sources() 處理後交給 parse_positions。
+    """
     p = Path(path or os.getenv('POSITIONS_PATH') or DEFAULT_POSITIONS_PATH)
     if not p.exists():
         return []
@@ -224,9 +252,9 @@ def evaluate_position(rules: RiskRules, entry_price: float, current_price: float
     trail_stop = rules.trailing_stop_price(peak) if trailing_active else None
     effective = max(stop, trail_stop) if trail_stop is not None else stop
 
-    if pnl <= rules.hard_stop_loss_pct + EPS:
+    if pnl <= rules.hard_stop_loss_pct + EPS or current_price <= stop + EPS:
         action = STOP_LOSS
-    elif trailing_active and current_price <= peak * (1 - rules.trailing_drawdown_pct) + EPS:
+    elif trailing_active and current_price <= trail_stop + EPS:
         action = TRAIL_EXIT
     else:
         action = HOLD

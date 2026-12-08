@@ -12,7 +12,7 @@ version: 1
 
 # ---- 一、資金配置 ----
 capital:
-  total: 1000000          # 總資金 100 萬
+  total: 1000000          # 預設 100 萬；實際資金請設 GitHub Secret ACCOUNT_CAPITAL（repo 為公開）
   core_pool_ratio: 0.70   # 70% 為核心波段現股池（其餘 30% 為現金預備）
   max_positions: 3        # 核心池最多同時持有 3 檔
   lot_size: 1000          # 台股一張 = 1000 股，建議張數只取整張
@@ -31,4 +31,6 @@ exit:
   trailing_drawdown_pct: 0.07    # 啟動後自最高收盤價回檔 7% 出清
 
 # ---- 四、持有部位 ----
-# 實際持股寫在 positions.yaml，系統每次執行會逐檔檢查停損／移動停利與違規。
+# 持股不寫進 repo（公開）。來源依序：Supabase swing_positions（active=true）→
+# GitHub Secret POSITIONS_JSON → 本機 positions.yaml（已 gitignore）。
+# 系統每次執行會逐檔檢查停損／移動停利與違規。

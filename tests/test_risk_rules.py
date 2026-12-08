@@ -69,10 +69,19 @@ def test_env_path_override(tmp_path, monkeypatch):
 # ---------------- -8% 硬停損 ----------------
 
 @pytest.mark.parametrize('entry,expected', [
-    (100, 92.00), (50, 46.00), (233.5, 214.82), (1000, 920.00),
+    (100, 92.00), (50, 46.00), (233.5, 215.0), (1000, 920.00),
 ])
 def test_stop_loss_price_is_minus_8pct(rules, entry, expected):
     assert rules.stop_loss_price(entry) == pytest.approx(expected)
+
+
+def test_stop_price_never_loses_more_than_8pct(rules):
+    # 掃過各升降單位區間：停損價取整後，實際虧損都不超過 -8%，且離 -8% 不到一個跳動單位
+    for i in range(500, 200000, 37):
+        entry = i / 100
+        stop = rules.stop_loss_price(entry)
+        assert stop / entry - 1 >= -0.08 - 1e-9, entry
+        assert stop - entry * 0.92 < rr.tick_size(stop) + 1e-9, entry
 
 
 def test_exactly_minus_8pct_triggers_stop(rules):
@@ -107,18 +116,18 @@ def test_trailing_not_active_below_15pct(rules):
 def test_trailing_activates_at_15pct(rules):
     st = rr.evaluate_position(rules, 100, 115, peak_price=115)
     assert st.trailing_active
-    assert st.trailing_stop_price == pytest.approx(106.95)
-    assert st.effective_stop_price == pytest.approx(106.95)
+    assert st.trailing_stop_price == pytest.approx(107.0)   # 106.95 往上取到 0.5 跳動單位
+    assert st.effective_stop_price == pytest.approx(107.0)
     assert st.action == rr.HOLD
 
 
 def test_trailing_exit_on_7pct_drawdown_from_peak(rules):
-    st = rr.evaluate_position(rules, 100, 111.6, peak_price=120)  # 120 × 0.93 = 111.6
+    st = rr.evaluate_position(rules, 100, 112.0, peak_price=120)  # 120 × 0.93 = 111.6 → 取到 112.0
     assert st.action == rr.TRAIL_EXIT
 
 
 def test_trailing_holds_above_drawdown(rules):
-    assert rr.evaluate_position(rules, 100, 112, peak_price=120).action == rr.HOLD
+    assert rr.evaluate_position(rules, 100, 112.5, peak_price=120).action == rr.HOLD
 
 
 # ---------------- 部位大小與違規 ----------------
