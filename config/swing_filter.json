@@ -1,0 +1,44 @@
+{
+  "_說明": "波段進場濾網門檻。改數字即可調整，不用改程式。任何一項設 null 代表停用該條件。",
+
+  "low_base": {
+    "max_52w_position": 0.5,
+    "_max_52w_position": "收盤價在 52 週高低區間的位置（0=年低, 1=年高），超過就算基期偏高",
+    "max_close_to_ma240": 1.15,
+    "_max_close_to_ma240": "收盤 / 年線(MA240) 上限，避免離年線太遠的高基期股",
+    "require_close_above_ma20": true,
+    "_require_close_above_ma20": "低基期之外還要求站上月線，代表開始轉強而不是還在跌"
+  },
+
+  "fundamental": {
+    "min_roe": 0.12,
+    "_min_roe": "最近年度 ROE 下限（0.12 = 12%）",
+    "require_positive_fcf": true,
+    "_require_positive_fcf": "自由現金流必須 > 0",
+    "missing_policy": "warn",
+    "_missing_policy": "抓不到財報時：warn=放行但標註、fail=直接剔除"
+  },
+
+  "chip": {
+    "lookback_days": 5,
+    "_lookback_days": "看最近幾個交易日的三大法人買賣超",
+    "investors": ["foreign", "trust"],
+    "_investors": "計入哪些法人：foreign=外資、trust=投信、dealer=自營商",
+    "min_net_lots": 0,
+    "_min_net_lots": "期間合計買超張數下限（> 這個值才算籌碼轉強）",
+    "min_positive_days": 3,
+    "_min_positive_days": "期間內至少幾天是買超",
+    "missing_policy": "warn"
+  },
+
+  "volatility": {
+    "lookback_days": 20,
+    "min_avg_range_pct": 0.02,
+    "_min_avg_range_pct": "近 N 日平均日內振幅 (高-低)/前收 下限，低於視為牛皮股排除",
+    "min_avg_turnover_twd": 50000000,
+    "_min_avg_turnover_twd": "近 N 日平均成交金額下限（新台幣），流動性太差也排除"
+  },
+
+  "gate_buy_signal": true,
+  "_gate_buy_signal": "true = 沒通過波段濾網的股票，即使技術面信心度夠也只給 HOLD，不給 BUY"
+}
