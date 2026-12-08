@@ -14,7 +14,7 @@ SniperHunter Core - 台股全市場 AI 紀律波段海選
 環境變數：
   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  寫入 ai_swing_candidates（選用）
   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID      推播（選用）
-  SWING_TOTAL_CAPITAL                        總資金，用來算建議張數；本 repo 是公開的，
+  ACCOUNT_CAPITAL                            總資金（與 Phase 1 共用），用來算建議張數；本 repo 是公開的，
                                              請放在 GitHub Secrets，不要寫進程式碼
   SNIPER_CODES                               只掃指定代號（逗號分隔），測試用
 """
@@ -41,7 +41,8 @@ TW_TZ = timezone(timedelta(hours=8))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-TOTAL_CAPITAL = int(os.getenv("SWING_TOTAL_CAPITAL", "0") or 0)
+# 與 Phase 1 風控憲法共用 Secret ACCOUNT_CAPITAL
+TOTAL_CAPITAL = int(os.getenv("ACCOUNT_CAPITAL") or os.getenv("SWING_TOTAL_CAPITAL") or 0)
 CORE_POOL_RATIO = 0.70           # 70% 核心波段現股池
 MAX_POSITIONS = 3                # 最多 3 檔
 PER_STOCK_BUDGET = int(TOTAL_CAPITAL * CORE_POOL_RATIO / MAX_POSITIONS) if TOTAL_CAPITAL else 0
