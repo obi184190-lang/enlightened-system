@@ -70,6 +70,7 @@ create table if not exists public.ai_swing_candidates (
   primary key (scan_date, code)
 );
 alter table public.ai_swing_candidates enable row level security;
+
 -- 《盤後波段戰情室》持股部位（Phase 3）
 -- 進場後新增一列，出場後把 active 改成 false。
 -- 不開放 anon 讀取：只有 service_role / sb_secret_ 金鑰（GitHub Actions）能讀寫
