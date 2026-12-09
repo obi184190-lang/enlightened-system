@@ -1,0 +1,79 @@
+name: 盤後波段戰情室 (18:30 前送達)
+on:
+  schedule:
+    # 台北時間平日 17:00（UTC 09:00）開始，T86 三大法人此時已公布。
+    # 全市場海選需 30~60 分鐘，訊息約 18:00 送達；GitHub 排程常延遲，留緩衝確保 18:30 前到
+    - cron: '0 9 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只印出報告，不推送 Telegram、不寫 Supabase'
+        type: boolean
+        default: false
+      force_run:
+        description: '休市日也照樣產出（測試用）'
+        type: boolean
+        default: false
+      codes:
+        description: '只掃指定代號（逗號分隔，測試用），留空掃全市場'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postmarket-swing
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150  # 全市場海選約 1,800 檔，需 30~60 分鐘
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 產出明日波段清單與條件單參數
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          POSITIONS_JSON: ${{ secrets.POSITIONS_JSON }}
+          ACCOUNT_CAPITAL: ${{ secrets.ACCOUNT_CAPITAL }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+          FORCE_RUN: ${{ inputs.force_run && '1' || '' }}
+          SNIPER_CODES: ${{ inputs.codes }}
+        run: python scripts/postmarket_swing_report.py
+
+      - name: 失敗告警
+        if: failure()
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${CHAT_ID}" \
+            --data-urlencode "text=🚨 盤後波段戰情室執行失敗 $(TZ='Asia/Taipei' date '+%Y-%m-%d %H:%M')
+          ${RUN_URL}"
+
+  keepalive:
+    # 防止 60 天無 commit 被 GitHub 自動停用排程
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/postmarket-swing.yml/enable"

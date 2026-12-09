@@ -631,3 +631,21 @@ on:
 **最後更新**: 2026-04-28  
 **維護者**: @obi184190  
 **技術支援**: Claude (Anthropic)
+
+---
+
+## 🌙 盤後波段戰情室（AI 紀律波段，平日 18:30 前獨立推送）
+
+`.github/workflows/postmarket-swing.yml` 每個交易日台北 17:00 開始執行 `scripts/postmarket_swing_report.py`，推送一則**獨立**的 Telegram（不併入上面的股票監控摘要）：
+
+1. **已持有部位**：硬停損、移動停利價位，今天收盤已觸發的會標示「明日開盤無條件出場」。
+2. **明日波段觀察清單（全市場海選）**：上市櫃約 1,800 檔普通股跑四層漏斗（低基期／基本面／籌碼／股性，`SniperHunter_Core.py` + `swing_filter.py`），取評分前 5 名，並寫入 Supabase `ai_swing_candidates`。掃描約需 30~60 分鐘，訊息約 18:00、最晚 18:30 前送達。
+3. **券商條件單參數表**：觸價進場（近 20 日高點 +1 檔，限價再 +2 檔）、建議張數、硬停損、移動停利，價位已依台股升降單位取整。
+
+參數都不寫死在程式：資金、檔數、停損、移動停利讀 `risk_rules.yaml`；濾網門檻讀 `config/swing_filter.json`。休市日不推送。完整報告另存 Supabase `daily_macro_reports`（session_type = `postmarket_swing`）。
+
+**持股來源**（repo 是公開的，持股不要寫進檔案）：
+- Supabase `swing_positions`（見 `supabase/schema.sql`，進場時新增一列，出場把 `active` 改 false），或
+- GitHub Secret `POSITIONS_JSON`：`[{"stock_code":"2330","entry_price":1000,"shares":1000,"entry_date":"2026-11-20"}]`
+
+選填：Secret `ACCOUNT_CAPITAL`（總資金，覆蓋 risk_rules.yaml 的 100 萬預設）。手動測試：Actions → 盤後波段戰情室 → Run workflow，勾選 dry_run / force_run，codes 可填幾檔代號只掃那幾檔。
