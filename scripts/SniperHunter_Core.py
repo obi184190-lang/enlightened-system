@@ -9,7 +9,7 @@ SniperHunter Core - 台股全市場 AI 紀律波段海選
   C 籌碼面：近 N 日外資＋投信合計買超（TWSE T86；上櫃股無資料時依設定放行並標註）
   D 綜合評分：低基期折價 + ROE 強度 + 波動 + 量能，取前 5 名供人工拍板 3 檔
 
-所有門檻在 config/swing_filter.json，與 stock_monitor.py 共用 scripts/swing_filter.py。
+所有門檻在 config/swing_filter.json，與 postmarket_swing_report.py 共用 scripts/swing_filter.py。
 
 環境變數：
   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  寫入 ai_swing_candidates（選用）

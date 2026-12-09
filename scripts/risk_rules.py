@@ -214,7 +214,7 @@ def load_positions(path: Optional[os.PathLike] = None) -> List[Position]:
     """
     讀取本機 positions.yaml（已列入 .gitignore，不進公開 repo）；檔案不存在視為空倉。
     GitHub Actions 上的持股來源是 Supabase swing_positions 或 Secret POSITIONS_JSON，
-    由 stock_monitor.load_positions_from_sources() 處理後交給 parse_positions。
+    由呼叫端（postmarket_swing_report.py）讀取後交給 parse_positions。
     """
     p = Path(path or os.getenv('POSITIONS_PATH') or DEFAULT_POSITIONS_PATH)
     if not p.exists():

@@ -17,7 +17,6 @@ from pathlib import Path
 import logging
 
 from supabase_publisher import upsert_stock_signals
-import risk_rules as rr
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 
@@ -30,14 +29,6 @@ except ImportError as e:
     print(f"⚠️ Phase 5.2.3 模組未找到: {e}")
     print("⚠️ 系統將以 Phase 4 模式運行")
     PHASE_5_2_3_ENABLED = False
-
-# 波段進場濾網（Phase 2：低基期 + ROE/FCF + 籌碼轉強 + 排除牛皮）
-try:
-    import swing_filter
-    SWING_FILTER_ENABLED = True
-except ImportError as e:
-    print(f"⚠️ 波段濾網模組未找到: {e}")
-    SWING_FILTER_ENABLED = False
 
 # 環境變數
 SUPABASE_URL = os.getenv('SUPABASE_URL')
@@ -181,8 +172,7 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
             'rsi': rsi,
             'macd_signal': macd_signal,
             'volume_ratio': volume_ratio,
-            'data_date': hist.index[-1].strftime('%Y-%m-%d'),
-            'closes': hist['Close'],  # 供持有部位計算進場後最高收盤價（不寫入資料庫）
+            'data_date': hist.index[-1].strftime('%Y-%m-%d')
         }
 
     except Exception as e:
@@ -297,81 +287,13 @@ def format_message_phase4(stock_code: str, stock_name: str, price: float,
     message += "📊 <b>技術面</b>\n"
     message += " • " + ", ".join(logic_parts) + "\n"
 
-    # 停損／移動停利由風控憲法（risk_rules.yaml）統一附加
+    if signal_type == 'BUY':
+        take_profit = price * 1.15
+        stop_loss = price * 0.95
+        message += f"\n🎯 目標價: {take_profit:.2f} (+15%)\n"
+        message += f"🛑 止損價: {stop_loss:.2f} (-5%)\n"
+
     return message
-
-
-def peak_close_since(closes, entry_date) -> Optional[float]:
-    """進場日（含）之後的最高收盤價"""
-    if closes is None or len(closes) == 0:
-        return None
-    if entry_date is None:
-        return None
-    try:
-        idx_dates = [d.date() for d in closes.index]
-        vals = [float(v) for d, v in zip(idx_dates, closes.values) if d >= entry_date]
-        return max(vals) if vals else None
-    except Exception:
-        return None
-
-
-def load_positions_from_sources():
-    """
-    持股來源（repo 公開，不 commit 持股）：
-      1. Supabase swing_positions（active = true，需 service role 金鑰）
-      2. GitHub Secret POSITIONS_JSON
-      3. 本機 positions.yaml（gitignore）
-    """
-    key = SUPABASE_SERVICE_ROLE_KEY
-    if SUPABASE_URL and key:
-        try:
-            resp = requests.get(
-                f'{SUPABASE_URL.rstrip("/")}/rest/v1/swing_positions',
-                headers={'apikey': key, 'Authorization': f'Bearer {key}'},
-                params={'select': '*', 'active': 'eq.true'},
-                timeout=20,
-            )
-            if resp.status_code == 200:
-                rows = resp.json()
-                print(f"✅ Supabase swing_positions：{len(rows)} 筆持股")
-                return rr.parse_positions(rows)
-            print(f"⚠️ 讀取 swing_positions 失敗: {resp.status_code} {resp.text[:200]}")
-        except rr.RiskRuleError:
-            raise
-        except Exception as e:
-            print(f"⚠️ 讀取 swing_positions 錯誤: {e}")
-
-    raw = (os.getenv('POSITIONS_JSON') or '').strip()
-    if raw:
-        try:
-            rows = json.loads(raw)
-            print(f"✅ POSITIONS_JSON：{len(rows)} 筆持股")
-            return rr.parse_positions(rows)
-        except json.JSONDecodeError as e:
-            print(f"⚠️ POSITIONS_JSON 不是合法 JSON: {e}")
-
-    return rr.load_positions()
-
-
-def build_positions_section(rules, positions, data_by_code) -> str:
-    """持有部位：硬停損／移動停利價位與違規標示"""
-    if not positions:
-        return "📌 持有部位: 空倉\n\n"
-    violations = rr.position_violations(rules, positions)
-    text = f"📌 持有部位（{len(positions)}/{rules.max_positions} 檔）\n"
-    for v in violations.get('_portfolio', []):
-        text += f"⛔ 風控違規: {v}\n"
-    for pos in positions:
-        if not pos.name:
-            pos.name = STOCK_NAMES.get(pos.code, '')
-        data = data_by_code.get(pos.code)
-        if not data:
-            text += f"⚠️ {pos.code} {pos.name} 無法取得價格，請手動確認停損價 {rules.stop_loss_price(pos.entry_price):.2f}\n"
-            continue
-        peak = peak_close_since(data.get('closes'), pos.entry_date)
-        status = rr.evaluate_position(rules, pos.entry_price, data['price'], peak)
-        text += rr.format_position_line(rules, pos, data['price'], status, violations.get(pos.code, []))
-    return text + "\n"
 
 
 def main():
@@ -390,18 +312,6 @@ def main():
 
     # 讀取股票清單
     stock_codes = read_stock_list()
-
-    # Phase 1 風控憲法：讀不到或違規直接中止（寧可不推，也不推錯的停損價）
-    rules = rr.load_rules()
-    positions = load_positions_from_sources()
-    print(f"🛡️ 風控憲法: 每檔預算 {rules.per_position_budget:,}，硬停損 {rules.hard_stop_loss_pct:.0%}，持有 {len(positions)} 檔")
-    for pos in positions:
-        if pos.name and pos.code not in STOCK_NAMES:
-            STOCK_NAMES[pos.code] = pos.name
-        if pos.code not in stock_codes:
-            stock_codes.append(pos.code)
-    held_codes = [p.code for p in positions]
-
     print(f"\n監控股票: {', '.join(stock_codes)}")
     print("=" * 60)
 
@@ -413,7 +323,6 @@ def main():
         telegram_message += "版本: Phase 5.2.3 🆕\n\n"
     else:
         telegram_message += "版本: Phase 4\n\n"
-    telegram_message += rr.format_constitution_header(rules) + "\n"
 
     # Phase 5.2.3: 獲取市場數據
     market_data = None
@@ -438,17 +347,6 @@ def main():
             print("⚠️ 降級為 Phase 4 模式")
             PHASE_5_2_3_ENABLED = False
 
-    # 波段濾網：設定與近 N 日法人籌碼（整批抓一次）
-    swing_cfg = None
-    chip_history = None
-    if SWING_FILTER_ENABLED:
-        try:
-            swing_cfg = swing_filter.load_config()
-            chip_history = swing_filter.ChipHistory(days=int(swing_cfg['chip'].get('lookback_days') or 5))
-        except Exception as e:
-            print(f"⚠️ 波段濾網初始化失敗，本次略過: {e}")
-            swing_cfg = None
-
     print("\n" + "=" * 60)
     print("📈 開始分析股票...")
     print("=" * 60)
@@ -456,8 +354,6 @@ def main():
     # 處理每支股票
     results = []
     signal_rows = []  # 寫入 Supabase stock_monitor_signals 的最新數據
-    stock_messages = []  # (code, signal_type, confidence, price, message)，風控檢查後再組合
-    data_by_code = {}
 
     for stock_code in stock_codes:
         print(f"\n🔍 分析 {stock_code}...")
@@ -468,7 +364,6 @@ def main():
         if not stock_data:
             print(f"❌ {stock_code} 跳過（數據不足）")
             continue
-        data_by_code[stock_code] = stock_data
 
         price = stock_data['price']
 
@@ -491,28 +386,7 @@ def main():
             message = format_message_phase4(stock_code, stock_name, price, confidence, logic_parts)
             signal_type = 'BUY' if confidence >= 0.50 else 'HOLD'
 
-        # 波段濾網：附在訊息後；gate_buy_signal=true 時，沒通過就把 BUY 降為 HOLD
-        swing_result = None
-        if swing_cfg is not None:
-            try:
-                ticker, hist_long = swing_filter.fetch_history(stock_code, period='2y')
-                if hist_long is not None:
-                    fundamentals = swing_filter.fetch_fundamentals(ticker)
-                    chip_series = chip_history.daily_net(stock_code, swing_cfg['chip']['investors'])
-                    swing_result = swing_filter.evaluate(stock_code, hist_long, swing_cfg,
-                                                         fundamentals, chip_series)
-                    print(f"🧭 {stock_code} 波段濾網: {'通過' if swing_result['passed'] else '未通過'} "
-                          f"({swing_result['summary']})")
-            except Exception as e:
-                print(f"⚠️ {stock_code} 波段濾網計算失敗: {e}")
-        if swing_result is not None:
-            message += swing_filter.format_block(swing_result)
-            logic_parts.append(f"波段濾網:{swing_result['summary']}")
-            if signal_type == 'BUY' and not swing_result['passed'] and swing_cfg.get('gate_buy_signal'):
-                signal_type = 'HOLD'
-                message += " ⛔ 技術面雖達 BUY，但未通過波段濾網 → 降為 HOLD\n"
-
-        stock_messages.append((stock_code, signal_type, confidence, price, message))
+        telegram_message += message + "\n"
 
         # 儲存到 Supabase
         db_data = {
@@ -536,7 +410,7 @@ def main():
 
         save_to_supabase(db_data)
 
-        # 與 Telegram 訊息一致：BUY 才有停損價（風控憲法 -8%）與移動停利啟動價（存於 target_price）
+        # 與 Telegram 訊息一致：BUY 才有目標價 +15% / 止損 -5%
         foreign_for_row = foreign_data_all.get(stock_code) if PHASE_5_2_3_ENABLED else None
         signal_rows.append({
             'stock_code': stock_code,
@@ -552,8 +426,8 @@ def main():
             'foreign_net_buy': foreign_for_row['foreign_net'] if foreign_for_row else None,
             'chip_rating': foreign_for_row['strength'] if foreign_for_row else None,
             'data_date': stock_data['data_date'],
-            'target_price': rules.trailing_trigger_price(price) if signal_type == 'BUY' else None,
-            'stop_loss': rules.stop_loss_price(price) if signal_type == 'BUY' else None,
+            'target_price': round(price * 1.15, 2) if signal_type == 'BUY' else None,
+            'stop_loss': round(price * 0.95, 2) if signal_type == 'BUY' else None,
             'updated_at': datetime.now(TW_TZ).isoformat(),
         })
 
@@ -565,22 +439,6 @@ def main():
         })
 
         print(f"✅ {stock_code} {stock_name}: {signal_type} ({confidence:.1%})")
-
-    # 風控檢查：持有部位 + BUY 訊號檔數／預算
-    telegram_message += build_positions_section(rules, positions, data_by_code)
-
-    plans = {c: rr.buy_signal_check(rules, p) for c, sig, _, p, _ in stock_messages if sig == 'BUY'}
-    # 只有買得起（至少一張）的 BUY 才參與名額分配，依信心度由高到低
-    buy_ranked = [c for c, sig, conf, _, _ in sorted(stock_messages, key=lambda x: -x[2])
-                  if sig == 'BUY' and plans[c]['shares'] > 0]
-    slot_result = rr.allocate_buy_slots(rules, buy_ranked, held_codes)
-    for code, sig, conf, price, message in stock_messages:
-        if sig == 'BUY':
-            if code in held_codes:
-                message += "\nℹ️ 已持有，停損／停利價位見上方持有部位\n"
-            else:
-                message += rr.format_buy_plan(rules, plans[code], slot_result.get(code))
-        telegram_message += message + "\n"
 
     # 發送 Telegram 通知
     print("\n" + "=" * 60)

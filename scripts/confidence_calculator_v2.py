@@ -403,7 +403,14 @@ class ConfidenceCalculatorV2:
                 d = foreign_data['data_date']
                 message += f" • 資料日期: {d[4:6]}/{d[6:]}\n"
         
-        # 停損／移動停利由風控憲法（risk_rules.yaml）統一附加，見 stock_monitor.py
+        # 止盈止損
+        if signal_type == 'BUY':
+            take_profit = price * 1.15
+            stop_loss = price * 0.95
+            
+            message += f"\n🎯 目標價: {take_profit:.2f} (+15%)\n"
+            message += f"🛑 止損價: {stop_loss:.2f} (-5%)\n"
+        
         return message
 
 

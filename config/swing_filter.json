@@ -1,5 +1,5 @@
 {
-  "_說明": "波段進場濾網門檻（SniperHunter_Core.py 與 stock_monitor.py 共用）。改數字即可調整；任何一項設 null 代表停用該條件。",
+  "_說明": "波段進場濾網門檻（SniperHunter_Core.py 與 postmarket_swing_report.py 共用）。改數字即可調整；任何一項設 null 代表停用該條件。",
 
   "low_base": {
     "min_drawdown_from_high": -0.45,
@@ -50,5 +50,5 @@
   },
 
   "gate_buy_signal": false,
-  "_gate_buy_signal": "stock_monitor 用：true = 沒通過濾網的 BUY 降為 HOLD；false = 只顯示結果"
+  "_gate_buy_signal": "保留欄位，目前未使用（股票監控摘要已不顯示濾網）"
 }
