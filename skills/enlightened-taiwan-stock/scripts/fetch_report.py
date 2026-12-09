@@ -90,18 +90,28 @@ def describe_key_kind(key: str) -> str:
     return '非 Supabase 格式（可能是平台佔位值，請改用容器注入環境變數）'
 
 
+# 專案網址是公開資訊（不是金鑰）；環境變數缺漏或打錯時用這個
+DEFAULT_SUPABASE_URL = 'https://ejxemwuxkcqtsubzggxm.supabase.co'
+
+
 def query(table: str, params: dict) -> list:
-    url = normalize_supabase_url(os.getenv('SUPABASE_URL'))
+    url = normalize_supabase_url(os.getenv('SUPABASE_URL')) or DEFAULT_SUPABASE_URL
     key = (os.getenv('SUPABASE_ANON_KEY') or '').strip()
-    if not url or not key:
-        sys.exit('錯誤：請設定環境變數 SUPABASE_URL 與 SUPABASE_ANON_KEY')
+    if not key:
+        sys.exit('錯誤：請設定環境變數 SUPABASE_ANON_KEY')
     if not url.lower().startswith(('http://', 'https://')):
-        sys.exit(f'錯誤：{describe_bad_url(url)}')
-    try:
-        resp = requests.get(f'{url}/rest/v1/{table}', headers=build_headers(key),
-                            params=params, timeout=TIMEOUT)
-    except requests.RequestException as e:
-        sys.exit(f'錯誤：無法連線 Supabase：{e}')
+        url = DEFAULT_SUPABASE_URL
+    candidates = [url] if url == DEFAULT_SUPABASE_URL else [url, DEFAULT_SUPABASE_URL]
+    resp, last_err = None, None
+    for base in candidates:
+        try:
+            resp = requests.get(f'{base}/rest/v1/{table}', headers=build_headers(key),
+                                params=params, timeout=TIMEOUT)
+            break
+        except requests.RequestException as e:
+            last_err = e
+    if resp is None:
+        sys.exit(f'錯誤：無法連線 Supabase：{last_err}')
     if resp.status_code != 200:
         hint = f'（金鑰類型：{describe_key_kind(key)}）' if resp.status_code in (401, 403) else ''
         sys.exit(f'錯誤：Supabase 回應 {resp.status_code}{hint}：{resp.text[:300]}')
