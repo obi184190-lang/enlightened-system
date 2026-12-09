@@ -1,7 +1,7 @@
 name: 盤後波段戰情室 (16:30)
 on:
   schedule:
-    # 台北時間平日 16:30（UTC 08:30）。T86 三大法人約 16:00 公布，16:30 可抓到當日籌碼
+    # 台北時間平日 16:30（UTC 08:30）開始。T86 三大法人約 16:00 公布；全市場海選需 30~60 分鐘，訊息約 17:00~17:30 送達
     - cron: '30 8 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -13,6 +13,10 @@ on:
         description: '休市日也照樣產出（測試用）'
         type: boolean
         default: false
+      codes:
+        description: '只掃指定代號（逗號分隔，測試用），留空掃全市場'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -24,7 +28,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 150  # 全市場海選約 1,800 檔，需 30~60 分鐘
     steps:
       - uses: actions/checkout@v5
 
@@ -47,6 +51,7 @@ jobs:
           ACCOUNT_CAPITAL: ${{ secrets.ACCOUNT_CAPITAL }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
           FORCE_RUN: ${{ inputs.force_run && '1' || '' }}
+          SNIPER_CODES: ${{ inputs.codes }}
         run: python scripts/postmarket_swing_report.py
 
       - name: 失敗告警

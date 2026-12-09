@@ -5,7 +5,7 @@
 
 每個交易日 16:30（台北）收盤後執行，推送一則獨立的 Telegram（不併入股票監控摘要）：
   1. 已持有部位：硬性停損、移動停利價位，今日是否已觸發（明日開盤出場）
-  2. 明日波段觀察清單：stocks.txt 逐檔跑 Phase 2 四層濾網（scripts/swing_filter.py）
+  2. 明日波段觀察清單：全市場上市櫃普通股海選（SniperHunter_Core.py 四層漏斗），取評分前 5 名
   3. 券商條件單參數表：觸價進場、硬性停損、移動停利（盤中零盯盤）
 
 參數來源（本檔不寫死任何風控數字）：
@@ -19,6 +19,7 @@
   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID       推送
   POSITIONS_JSON   [{"stock_code":"2330","entry_price":1000,"shares":1000,"entry_date":"2026-11-20"}]
   ACCOUNT_CAPITAL  總資金，覆蓋 risk_rules.yaml 預設
+  SNIPER_CODES     只掃指定代號（逗號分隔），測試用；未設定則掃全市場
   FORCE_RUN=1      休市日也照樣產出（手動測試用）
   DRY_RUN=1        只印出訊息，不推送、不寫 Supabase
 """
@@ -26,6 +27,7 @@
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
@@ -34,13 +36,14 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import risk_rules as rr  # noqa: E402
+import SniperHunter_Core as sniper  # noqa: E402
 import swing_filter  # noqa: E402
 from supabase_publisher import _config, build_headers, publish_macro_report  # noqa: E402
 
 TW_TZ = timezone(timedelta(hours=8))
 ENTRY_LOOKBACK = 20     # 觸價進場 = 近 20 日最高價 + 1 檔
 LIMIT_TICKS = 2         # 觸價後限價 = 觸價 + 2 檔
-NEAR_MAX_FAIL = 1       # 只差一關的列入「接近名單」
+TOP_N = 5               # 海選取評分前 5 名，供人工拍板
 TELEGRAM_LIMIT = 3900
 
 
@@ -102,13 +105,26 @@ def entry_plan(rules: rr.RiskRules, hist) -> Dict:
     return plan
 
 
-def evaluate_candidate(rules, cfg, code: str, name: str, ticker, hist, chips) -> Dict:
-    fundamentals = swing_filter.fetch_fundamentals(ticker) if ticker is not None else None
-    chip_series = chips.daily_net(code, cfg['chip']['investors']) if chips else None
-    result = swing_filter.evaluate(code, hist, cfg, fundamentals, chip_series)
-    fails = sum(1 for c in result['checks'] if c['ok'] is False)
-    return {'code': code, 'name': name, 'close': float(hist['Close'].iloc[-1]),
-            'filter': result, 'fails': fails, 'plan': entry_plan(rules, hist)}
+def scan_market(rules: rr.RiskRules, cfg: Dict, skip_codes: List[str]) -> Dict:
+    """全市場海選：四層漏斗全過、買得起一張的，依評分取前 TOP_N。"""
+    stocks = sniper.get_all_tw_tickers()
+    print(f'📋 全市場 {len(stocks)} 檔上市櫃普通股，開始四層漏斗...')
+    chips = swing_filter.ChipHistory(days=int(cfg['chip'].get('lookback_days') or 5))
+    hits = []
+    for i, st in enumerate(stocks):
+        if st['code'] in skip_codes:
+            continue
+        res = sniper.analyze_stock(st, cfg, chips, rules)
+        if res:
+            hits.append(res)
+            print(f"✨ 命中 {res['name']}({res['code']}) 評分 {res['score']}")
+        if (i + 1) % 50 == 0:  # 避免 Yahoo Finance 限流
+            time.sleep(1.5)
+    top = sorted(hits, key=lambda r: r['score'], reverse=True)[:TOP_N]
+    for row in top:
+        _, hist = swing_filter.fetch_history(row['code'], period='3mo')
+        row['plan'] = entry_plan(rules, hist) if hist is not None and len(hist) >= ENTRY_LOOKBACK else None
+    return {'scanned': len(stocks), 'hits': len(hits), 'top': top}
 
 
 # ── 訊息排版 ─────────────────────────────────────────────────────
@@ -116,7 +132,8 @@ _ACTION = {rr.HOLD: '✅ 續抱', rr.STOP_LOSS: '🛑 觸及硬停損', rr.TRAIL
 
 
 def build_report(rules: rr.RiskRules, today: str, holdings: List[Dict], violations: Dict,
-                 candidates: List[Dict], near: List[Dict], missing: List[str]) -> str:
+                 scan: Dict, missing: List[str]) -> str:
+    candidates = scan['top']
     L = [f'🌙 盤後波段戰情室 {today}',
          f'紀律：純現股｜禁現沖｜禁融資｜硬停損 {rules.hard_stop_loss_pct:.0%}｜'
          f'+{rules.trailing_trigger_pct:.0%} 啟動移動停利、回檔 {rules.trailing_drawdown_pct:.0%} 出清']
@@ -148,21 +165,19 @@ def build_report(rules: rr.RiskRules, today: str, holdings: List[Dict], violatio
         L.append(f'⚠️ {code} 抓不到股價，請手動確認停損')
     L.append('')
 
-    # 2. 觀察清單
-    L.append(f'🎯 明日波段觀察清單（{len(candidates)}）')
+    # 2. 全市場海選
+    L.append(f"🎯 明日波段觀察清單｜全市場海選 {scan['scanned']} 檔，通過 {scan['hits']} 檔，取前 {len(candidates)}")
     if not candidates:
-        L.append(' 今日無標的通過四層濾網，空手也是紀律')
-    for c in candidates:
-        L.append(f"⭐ {c['code']} {c['name']}  收 {fmt(c['close'])}")
-        L.append('  ' + c['filter']['summary'])
+        L.append(' 今日全市場無標的通過四層漏斗，維持現金觀望')
+    for n, c in enumerate(candidates, 1):
+        chip = f"{c['chip_net_lots']:+,}張" if c['chip_net_lots'] is not None else '無資料'
+        L.append(f"{n}. {c['code']} {c['name']}  收 {fmt(c['close_price'])}（評分 {c['score']}）")
+        L.append(f"  ROE {c['roe_pct']}%｜PE {c['pe']}｜高點回檔 {c['drawdown_52w_pct']}%｜ATR {c['atr_pct']}%｜法人 {chip}")
         plan = c['plan']
-        size = (f"{plan['shares'] // rules.lot_size} 張（約 {plan['est_cost']:,} 元）"
-                if plan['shares'] else '一張超出每檔預算，不得進場')
-        L.append(f"  觸價 {fmt(plan['trigger'])}（距今 {plan['gap_pct']:+.1%}）｜停損 {fmt(plan['stop_loss_price'])}｜{size}")
-    if near:
-        L.append(' 接近名單（差一關）：' + '、'.join(
-            f"{c['code']}{c['name']}（" + '、'.join(x['name'] for x in c['filter']['checks'] if x['ok'] is False) + '✗）'
-            for c in near))
+        if plan:
+            size = (f"{plan['shares'] // rules.lot_size} 張（約 {plan['est_cost']:,} 元）"
+                    if plan['shares'] else '一張超出每檔預算')
+            L.append(f"  觸價 {fmt(plan['trigger'])}（距今 {plan['gap_pct']:+.1%}）｜停損 {fmt(plan['stop_loss_price'])}｜{size}")
     L.append('')
 
     # 3. 條件單參數表
@@ -177,7 +192,7 @@ def build_report(rules: rr.RiskRules, today: str, holdings: List[Dict], violatio
         if not s.trailing_active:
             rows.append(f'{p.code} 賣出｜移動停利：≥ {fmt(s.trailing_trigger_price)} 啟動，'
                         f'自高點回檔 {rules.trailing_drawdown_pct:.0%} 市價賣')
-    buyable = [c for c in candidates if c['plan']['shares'] > 0]
+    buyable = [c for c in candidates if c['plan'] and c['plan']['shares'] > 0]
     if buyable and not open_slots:
         rows.append(f'持股已滿 {rules.max_positions} 檔，今晚不掛買進單')
     for c in buyable[:open_slots]:
@@ -229,8 +244,6 @@ def send_telegram(text: str) -> bool:
 
 # ── 主流程 ───────────────────────────────────────────────────────
 def main() -> int:
-    from stock_monitor import read_stock_list, STOCK_NAMES
-
     now = datetime.now(TW_TZ)
     today = now.strftime('%Y-%m-%d')
     print(f'🌙 盤後波段戰情室 {now:%Y-%m-%d %H:%M}（台灣時間）')
@@ -239,7 +252,6 @@ def main() -> int:
     cfg = swing_filter.load_config()
     positions = load_positions()
     held_codes = [p.code for p in positions]
-    watch_codes = read_stock_list()
 
     # 休市判斷：台積電最新 K 棒不是今天就不推
     _, ref = swing_filter.fetch_history('2330', period='5d')
@@ -251,45 +263,28 @@ def main() -> int:
         print(f'ℹ️ 最新 K 棒 {last_bar} ≠ 今天 {today}，視為休市，不推送')
         return 0
 
-    chips = swing_filter.ChipHistory(days=int(cfg['chip'].get('lookback_days') or 5))
-    data = {}
-    for code in dict.fromkeys(held_codes + watch_codes):
-        ticker, hist = swing_filter.fetch_history(code, period='2y')
-        if hist is not None and len(hist) >= ENTRY_LOOKBACK:
-            data[code] = (ticker, hist)
-        else:
-            print(f'⚠️ {code} 無足夠股價資料')
-
     holdings, missing = [], []
     for pos in positions:
-        if not pos.name:
-            pos.name = STOCK_NAMES.get(pos.code, '')
-        if pos.code in data:
-            holdings.append(evaluate_holding(rules, pos, data[pos.code][1]))
+        _, hist = swing_filter.fetch_history(pos.code, period='2y')
+        if hist is not None and len(hist):
+            holdings.append(evaluate_holding(rules, pos, hist))
         else:
             missing.append(pos.code)
     violations = rr.position_violations(rules, positions)
 
-    evaluated = []
-    for code in watch_codes:
-        if code in held_codes or code not in data:
-            continue
-        try:
-            evaluated.append(evaluate_candidate(rules, cfg, code, STOCK_NAMES.get(code, ''),
-                                                *data[code], chips))
-        except Exception as e:
-            print(f'⚠️ {code} 濾網計算失敗: {e}')
-    candidates = [c for c in evaluated if c['filter']['passed']]
-    candidates.sort(key=lambda c: c['plan']['gap_pct'])  # 離觸價越近越前面
-    near = [c for c in evaluated if not c['filter']['passed'] and c['fails'] <= NEAR_MAX_FAIL][:5]
+    scan = scan_market(rules, cfg, held_codes)
+    if scan['scanned'] == 0:
+        print('❌ 取不到全市場股票清單')
+        return 1
 
-    report = build_report(rules, today, holdings, violations, candidates, near, missing)
+    report = build_report(rules, today, holdings, violations, scan, missing)
     print('\n' + report)
 
     if os.getenv('DRY_RUN') == '1':
         print('\nℹ️ DRY_RUN=1，不推送、不寫 Supabase')
         return 0
     send_telegram(report)
+    sniper.save_candidates([{k: v for k, v in c.items() if k != 'plan'} for c in scan['top']])
     publish_macro_report(report, session_type='postmarket_swing', report_date=today)
     return 0
 
