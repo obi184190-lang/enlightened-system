@@ -29,6 +29,7 @@ TW_TZ = timezone(timedelta(hours=8))
 WEEKDAYS = '一二三四五六日'
 # 開盤前（台北 09:00 以前）當天的資料還沒產生，最新應為前一個交易日
 MARKET_OPEN = time(9, 0)
+MARKET_CLOSE = time(13, 30)
 
 
 def normalize_supabase_url(raw: str) -> str:
@@ -185,6 +186,19 @@ def _to_date(v):
         return None
 
 
+def _to_tw_dt(v):
+    """把 ISO 時間轉成台北時區 datetime；無法解析回傳 None。"""
+    if not v:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=TW_TZ)
+    return dt.astimezone(TW_TZ)
+
+
 def _fmt_ts(v) -> str:
     """把 ISO 時間轉成台北時間 YYYY-MM-DD HH:MM；無法解析就原樣輸出。"""
     if not v:
@@ -216,8 +230,9 @@ def previous_weekday(d: date) -> date:
     return d
 
 
-def freshness_note(data_day, now: datetime, label: str) -> str:
-    """回傳放在回覆開頭的「資料基準」說明。"""
+def freshness_note(data_day, now: datetime, label: str, last_update=None) -> str:
+    """回傳放在回覆開頭的「資料基準」說明。
+    last_update（台北時間 datetime）早於收盤時間且為今天時，標示為盤中資料。"""
     if data_day is None:
         return f'資料基準：{label}不明，請提醒使用者無法確認資料時間。'
     head = f'資料基準：{label} {data_day.isoformat()}（週{WEEKDAYS[data_day.weekday()]}）'
@@ -229,6 +244,10 @@ def freshness_note(data_day, now: datetime, label: str) -> str:
                     f'以下為前一交易日的最終資料。')
         if data_day < today:
             return f'{head}。今天尚未開盤，以下為前一交易日的最終資料。'
+        if (last_update is not None and last_update.date() == today
+                and last_update.timetz().replace(tzinfo=None) < MARKET_CLOSE):
+            return (f'{head}，為今日盤中資料（截至 {last_update.strftime("%H:%M")}），'
+                    f'尚非收盤結果；收盤後約 16:00 會更新為當日最終訊號。')
         return f'{head}，為最新交易日資料。'
     if data_day == previous_weekday(expected):
         return (f'{head}。最新一個交易日 {expected.isoformat()} 的資料尚未產生，'
@@ -292,10 +311,10 @@ def main(argv=None) -> int:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
     latest = max((d for d in (_to_date(r.get('data_date')) for r in rows) if d), default=None)
-    last_update = max((str(r.get('updated_at')) for r in rows if r.get('updated_at')), default=None)
-    print(freshness_note(latest, now_tw(), '收盤資料日期'))
+    last_update = max((d for d in (_to_tw_dt(r.get('updated_at')) for r in rows) if d), default=None)
+    print(freshness_note(latest, now_tw(), '資料日期', last_update))
     if last_update:
-        print(f'最後更新：{_fmt_ts(last_update)}（台北時間）')
+        print(f'最後更新：{last_update.strftime("%Y-%m-%d %H:%M")}（台北時間）')
     print()
     print(render_signals(rows))
     return 0
