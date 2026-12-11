@@ -186,13 +186,25 @@ def _to_date(v):
         return None
 
 
+def _parse_iso(v):
+    """解析 ISO 時間；相容 Python 3.10（小數秒補齊為 6 位、Z 轉 +00:00）。"""
+    s = str(v).strip().replace('Z', '+00:00').replace(' ', 'T', 1)
+    m = re.match(r'^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$', s)
+    if m:
+        frac = (m.group(2) or '')[:6]
+        s = m.group(1) + ('.' + frac.ljust(6, '0') if frac else '') + m.group(3)
+    try:
+        return datetime.fromisoformat(s)
+    except ValueError:
+        return None
+
+
 def _to_tw_dt(v):
     """把 ISO 時間轉成台北時區 datetime；無法解析回傳 None。"""
     if not v:
         return None
-    try:
-        dt = datetime.fromisoformat(str(v).replace('Z', '+00:00'))
-    except ValueError:
+    dt = _parse_iso(v)
+    if dt is None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=TW_TZ)
