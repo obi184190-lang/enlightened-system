@@ -66,6 +66,7 @@ TELEGRAM_LIMIT = 4000          # Telegram 上限 4096，保留餘裕
 CODE_CHUNK = 3500              # 單一 <code> 區塊的原始文字上限
 BLOG_DIR = ROOT / 'web' / 'generated_marketing' / 'blog'
 MIN_ARTICLE_CHARS = 1000
+MAX_ARTICLE_CHARS = 1800          # 超過就請 LLM 精簡重寫一次
 
 MACRO_TABLE = 'daily_macro_reports'
 SIGNALS_TABLE = 'stock_monitor_signals'
@@ -370,8 +371,11 @@ def scrub_hidden_numbers(text: str, hidden: Sequence[float]) -> Tuple[str, int]:
 EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最佳化）內容編輯，替「{SITE_NAME}」撰寫盤後復盤文章。
 規則：
 - 繁體中文、台灣用語，正文約 1,200 字（不超過 1,500 字），使用 Markdown 的 ## / ### 小標、條列與「最多一個」表格，方便搜尋引擎與 AI 摘要擷取。
-- 欄位單位：foreign_net_buy_lots 是外資買賣超「張數」（正為買超、負為賣超），一律寫「X 張」，絕對不可寫成元、萬元或億元；
-  confidence 是 0~1 的量化信心度；vol_ratio 是當日量 ÷ 20 日均量；price / ma20 / ma50 單位為新台幣元。
+- 數據是「每檔一行」，每一行只屬於該檔股票：引用某檔的數字時，只能取自那一檔自己的那一行，不可把別檔的數字寫到這一檔。
+- 外資買賣超單位是「張」（+ 為買超、- 為賣超），一律寫「X 張」，絕對不可寫成元、萬元或億元。
+- 外資合計、檔數統計已由系統算好並附在數據最後：要提合計只能照抄，不可自行加總或計算任何數字。
+- RSI 判讀一律依數據中括號內的判讀（≥70 超買、≤30 超賣、其餘為中性），不可自行改判。
+- chip_rating 中文一律寫「籌碼評級」，不可寫成「芯片評級」或其他譯名。
 - 開頭第一段用 2~3 句直接回答「今天台股量化訊號重點是什麼」（GEO 友善的結論先行）。
 - 只能使用提供的數據，不可杜撰價位或數字。標示 paywall 的個股，進場價、信心度、目標價、停損價一律寫「{LOCK}」，
   不可推測、不可用均線或其他數字反推；可以描述它的 RSI、MACD、量比與籌碼面。
@@ -384,6 +388,113 @@ EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最�
   "keywords": ["關鍵字1", "...", "共 5~8 個"],
   "body_markdown": "正文 Markdown（不要放 H1，也不要放常見問題 / Q&A 段落，問答只放在 faq 欄位）",
   "faq": [{{"q": "問題1", "a": "回答1"}}, {{"q": "問題2", "a": "回答2"}}, {{"q": "問題3", "a": "回答3"}}]}}"""
+
+
+REWRITE_NOTE = (
+    '\n\n以下是你上一版的 JSON，正文約 {n} 字，太長了。請精簡到 1,200~1,500 字：'
+    '保留結論與所有引用的數字（不可改動、不可新增數字），表格最多一個，用相同 JSON 格式回傳。\n')
+
+
+def rsi_zone(rsi) -> str:
+    if rsi is None:
+        return ''
+    return '超買' if rsi >= 70 else '超賣' if rsi <= 30 else '中性偏多' if rsi >= 50 else '中性偏弱'
+
+
+def _num(v) -> str:
+    """數字轉成固定寫法（去掉多餘的 0），讓 LLM 照抄、事後比對都用同一種格式。"""
+    if v is None:
+        return '—'
+    f = float(v)
+    return f'{f:,.0f}' if f.is_integer() else f'{f:,.2f}'.rstrip('0').rstrip('.')
+
+
+def _lots(v) -> str:
+    return '—' if v is None else f'{int(v):+,} 張'
+
+
+def stock_label(r: Dict) -> str:
+    return f"{r.get('stock_name') or ''}({r.get('stock_code')})"
+
+
+def format_stock_line(r: Dict) -> str:
+    parts = [stock_label(r), f"訊號 {r.get('signal') or '—'}", f"資料日 {str(r.get('data_date') or '—')[:10]}"]
+    if r.get('paywall'):
+        parts.append(f'進場價／信心度／目標價／停損價／均線 {LOCK}')
+    else:
+        parts += [f"收盤價 {_num(r.get('price'))} 元", f"MA20 {_num(r.get('ma20'))} 元",
+                  f"MA50 {_num(r.get('ma50'))} 元"]
+    rsi = r.get('rsi')
+    parts.append(f'RSI {_num(rsi)}（{rsi_zone(rsi)}）' if rsi is not None else 'RSI —')
+    parts += [f"MACD {r.get('macd_status') or '—'}", f"量比 {_num(r.get('vol_ratio'))}",
+              f"外資買賣超 {_lots(r.get('foreign_net_buy_lots'))}", f"籌碼評級 {r.get('chip_rating') or '—'}"]
+    if not r.get('paywall'):
+        parts.append(f"信心度 {_num(r.get('confidence'))}")
+    return '｜'.join(parts)
+
+
+def foreign_totals(rows: List[Dict]) -> Dict[str, int]:
+    vals = [int(r['foreign_net_buy_lots']) for r in rows if r.get('foreign_net_buy_lots') is not None]
+    buy = sum(v for v in vals if v > 0)
+    sell = -sum(v for v in vals if v < 0)
+    return {'buy': buy, 'sell': sell, 'net': buy - sell,
+            'buy_count': sum(1 for v in vals if v > 0), 'sell_count': sum(1 for v in vals if v < 0)}
+
+
+def build_evening_input(latest: str, rows: List[Dict], stats: Dict, totals: Dict) -> str:
+    lines = [f'交易日：{latest}', '', '【監控數據：每檔一行，已脫敏】']
+    lines += [f'- {format_stock_line(r)}' for r in rows]
+    lines += ['', '【系統已算好的統計：要提合計只能照抄】',
+              f"- 追蹤 {stats['total']} 檔，當日 BUY 訊號 {stats['buy']} 檔、其餘 {stats['total'] - stats['buy']} 檔",
+              f"- 外資買超 {totals['buy_count']} 檔，合計 +{totals['buy']:,} 張",
+              f"- 外資賣超 {totals['sell_count']} 檔，合計 -{totals['sell']:,} 張",
+              f"- 外資買賣超淨額 {totals['net']:+,} 張"]
+    return '\n'.join(lines)
+
+
+def body_length(data: Dict) -> int:
+    return len(re.sub(r'\s', '', str(data.get('body_markdown') or '')))
+
+
+_UNIT_NUM = re.compile(r'([+-]?\d[\d,]*(?:\.\d+)?)\s*(元|張)')
+
+
+def _norm(x: str) -> float:
+    return round(abs(float(x.replace(',', ''))), 2)
+
+
+def check_numbers(article: str, rows: List[Dict], totals: Dict) -> List[str]:
+    """
+    比對文章中「X 元」「X 張」的數字：
+      - 不在任何原始欄位或系統統計裡 → 疑似杜撰或算錯
+      - 該行只提到一檔股票，數字卻屬於另一檔 → 疑似張冠李戴
+    只做提醒，不改文章。
+    """
+    own: Dict[str, Dict[str, set]] = {}
+    for r in rows:
+        prices = {_norm(str(r[f])) for f in ('price', 'ma20', 'ma50') if r.get(f) is not None}
+        lots = {_norm(str(r['foreign_net_buy_lots']))} if r.get('foreign_net_buy_lots') is not None else set()
+        names = {n for n in (r.get('stock_name'), r.get('stock_code')) if n}
+        own[str(r.get('stock_code'))] = {'元': prices, '張': lots, 'names': names}
+    total_lots = {_norm(str(totals[k])) for k in ('buy', 'sell', 'net')}
+    all_vals = {'元': set().union(*(o['元'] for o in own.values())) if own else set(),
+                '張': set().union(*(o['張'] for o in own.values()), total_lots) if own else total_lots}
+
+    body = article.split('\n---\n', 1)[-1]           # 不掃 frontmatter
+    issues = []
+    for line in body.splitlines():
+        mentioned = [c for c, o in own.items() if any(n in line for n in o['names'])]
+        for raw, unit in _UNIT_NUM.findall(line):
+            v = _norm(raw)
+            if unit == '張' and v < 10:                 # 「1 張 = 1000 股」之類的說明，不比對
+                continue
+            snippet = line.strip()[:40]
+            if v not in all_vals[unit]:
+                issues.append(f'{raw} {unit} 不在原始資料或系統統計中：「{snippet}」')
+            elif len(mentioned) == 1 and v not in own[mentioned[0]][unit] and \
+                    not (unit == '張' and v in total_lots):
+                issues.append(f'{raw} {unit} 不是 {mentioned[0]} 的數據（疑似張冠李戴）：「{snippet}」')
+    return list(dict.fromkeys(issues))
 
 
 def yaml_str(s: str) -> str:
@@ -450,14 +561,27 @@ def run_evening() -> int:
     stats = {'total': len(rows), 'buy': sum(1 for r in rows if r.get('signal') == 'BUY'
                                             and str(r.get('data_date'))[:10] == latest)}
     logger.info(f'📊 {latest}：{stats["total"]} 檔，BUY {stats["buy"]} 檔（已脫敏）')
-    user = (f'交易日：{latest}\n追蹤 {stats["total"]} 檔，當日 BUY 訊號 {stats["buy"]} 檔。\n'
-            f'監控數據（JSON，已脫敏）：\n{json.dumps(rows, ensure_ascii=False, default=str)}')
-    data = call_llm(EVENING_SYSTEM, user, temperature=0.6)
+    totals = foreign_totals(rows)
+    user = build_evening_input(latest, rows, stats, totals)
+    data = call_llm(EVENING_SYSTEM, user, temperature=0.3)
+    n = body_length(data)
+    if n > MAX_ARTICLE_CHARS:
+        logger.info(f'✂️ 正文 {n} 字超過 {MAX_ARTICLE_CHARS}，請 LLM 精簡重寫')
+        try:
+            shorter = call_llm(EVENING_SYSTEM, user + REWRITE_NOTE.format(n=n) +
+                               json.dumps(data, ensure_ascii=False), temperature=0.3)
+            if 0 < body_length(shorter) < n:
+                data = shorter
+        except Exception as e:                       # 精簡失敗就用原稿，不中斷
+            logger.warning(f'⚠️ 精簡重寫失敗，沿用原稿：{e}')
     article = build_article(latest, data, stats)
     article, leaks = scrub_hidden_numbers(article, hidden)
     if leaks:
         logger.warning(f'⚠️ 文章出現 {leaks} 處付費數字，已替換為「{LOCK}」')
 
+    issues = check_numbers(article, rows, totals)
+    for msg in issues:
+        logger.warning(f'⚠️ 數字待查：{msg}')
     path.write_text(article, encoding='utf-8', newline='\n')
     body_chars = len(re.sub(r'\s', '', article.split('---', 2)[-1]))
     if body_chars < MIN_ARTICLE_CHARS:
@@ -471,7 +595,8 @@ def run_evening() -> int:
         f'檔案：<code>{html.escape(str(path.relative_to(ROOT)).replace(os.sep, "/"))}</code>',
         f'字數：約 {body_chars} 字｜BUY {stats["buy"]} 檔已上鎖'
         + (f'｜攔截外洩數字 {leaks} 處' if leaks else ''),
-    ])
+    ] + ([f'⚠️ <b>數字待人工確認（{len(issues)}）</b>\n' + '\n'.join(
+        f'• {html.escape(m)}' for m in issues[:15])] if issues else ['✅ 數字比對：全部對得上原始資料']))
     return 0
 
 
