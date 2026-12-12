@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { Analytics } from '@vercel/analytics/next';
 import { CAPAFY_URL, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site';
 import Disclaimer from '@/components/Disclaimer';
 import './globals.css';
@@ -39,6 +40,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <p className="text-xs text-slate-600">© {new Date().getFullYear()} {SITE_NAME}</p>
           </div>
         </footer>
+        <Analytics />
       </body>
     </html>
   );
