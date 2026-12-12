@@ -66,3 +66,20 @@ def test_build_article_format():
 
 def test_parse_json_reply_with_fence():
     assert mce.parse_json_reply('```json\n{"a": 1}\n```') == {'a': 1}
+
+
+def test_foreign_net_buy_renamed_with_unit():
+    rows, _ = mce.redact_signals([{'stock_code': '2412', 'signal': 'HOLD', 'foreign_net_buy': 2700,
+                                   'data_date': '2026-12-11'}], '2026-12-11')
+    assert rows[0]['foreign_net_buy_lots'] == 2700 and 'foreign_net_buy' not in rows[0]
+
+
+def test_faq_in_body_is_removed():
+    body = '## 重點\n內文\n\n---\n\n## 常見問題\n\n### Q1：重複\nA：重複\n\n---\n'
+    assert mce.strip_faq_section(body) == '## 重點\n內文'
+    body2 = '## 重點\n內文\n\n### FAQ\n問\n\n## 市場觀察\n結論'
+    assert mce.strip_faq_section(body2) == '## 重點\n內文\n\n## 市場觀察\n結論'
+    data = {'title': 't', 'description': 'd', 'keywords': [], 'body_markdown': body,
+            'faq': [{'q': f'問題{i}', 'a': f'回答{i}'} for i in range(1, 4)]}
+    md = mce.build_article('2026-12-11', data, {'total': 1, 'buy': 0})
+    assert md.count('### Q1') == 1 and '重複' not in md

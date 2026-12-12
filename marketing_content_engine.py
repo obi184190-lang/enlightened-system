@@ -341,6 +341,8 @@ def redact_signals(signals: List[Dict], latest: Optional[str]) -> Tuple[List[Dic
             row.pop('target_price', None)
             row.pop('stop_loss', None)
         row.pop('updated_at', None)
+        if 'foreign_net_buy' in row:              # 單位是「張」，改名讓 LLM 不會寫成金額
+            row['foreign_net_buy_lots'] = row.pop('foreign_net_buy')
         out.append(row)
     return out, hidden
 
@@ -367,7 +369,9 @@ def scrub_hidden_numbers(text: str, hidden: Sequence[float]) -> Tuple[str, int]:
 
 EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最佳化）內容編輯，替「{SITE_NAME}」撰寫盤後復盤文章。
 規則：
-- 繁體中文、台灣用語，正文約 1,200 字，使用 Markdown 的 ## / ### 小標、條列與一個表格，方便搜尋引擎與 AI 摘要擷取。
+- 繁體中文、台灣用語，正文約 1,200 字（不超過 1,500 字），使用 Markdown 的 ## / ### 小標、條列與「最多一個」表格，方便搜尋引擎與 AI 摘要擷取。
+- 欄位單位：foreign_net_buy_lots 是外資買賣超「張數」（正為買超、負為賣超），一律寫「X 張」，絕對不可寫成元、萬元或億元；
+  confidence 是 0~1 的量化信心度；vol_ratio 是當日量 ÷ 20 日均量；price / ma20 / ma50 單位為新台幣元。
 - 開頭第一段用 2~3 句直接回答「今天台股量化訊號重點是什麼」（GEO 友善的結論先行）。
 - 只能使用提供的數據，不可杜撰價位或數字。標示 paywall 的個股，進場價、信心度、目標價、停損價一律寫「{LOCK}」，
   不可推測、不可用均線或其他數字反推；可以描述它的 RSI、MACD、量比與籌碼面。
@@ -378,12 +382,22 @@ EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最�
 {{"title": "≤ 32 字、含「台股」與日期的標題",
   "description": "≤ 90 字的 meta description",
   "keywords": ["關鍵字1", "...", "共 5~8 個"],
-  "body_markdown": "正文 Markdown（不要放 H1、不要放 Q&A）",
+  "body_markdown": "正文 Markdown（不要放 H1，也不要放常見問題 / Q&A 段落，問答只放在 faq 欄位）",
   "faq": [{{"q": "問題1", "a": "回答1"}}, {{"q": "問題2", "a": "回答2"}}, {{"q": "問題3", "a": "回答3"}}]}}"""
 
 
 def yaml_str(s: str) -> str:
     return json.dumps(str(s), ensure_ascii=False)     # JSON 字串即合法的 YAML 雙引號字串
+
+
+def strip_faq_section(body: str) -> str:
+    """移除正文裡的「常見問題 / FAQ / Q&A」段落（到下一個非問答的 ## 為止）與結尾殘留的分隔線。"""
+    m = re.search(r'^#{2,3}\s*(?:常見問題|FAQ|Q\s*&\s*A)[^\n]*$', body, re.M | re.I)
+    if m:
+        rest = body[m.end():]
+        nxt = re.search(r'^##\s(?!#)', rest, re.M)
+        body = body[:m.start()] + (rest[nxt.start():] if nxt else '')
+    return re.sub(r'(?:\s*\n-{3,}\s*)+$', '', body.rstrip()).rstrip()
 
 
 def build_article(trade_date: str, data: Dict, stats: Dict) -> str:
@@ -395,6 +409,7 @@ def build_article(trade_date: str, data: Dict, stats: Dict) -> str:
     if not body or len(faq) < 3:
         raise ValueError('LLM 回覆缺少 body_markdown 或 3 題 faq')
     body = re.sub(r'^#\s+.*\n', '', body)            # 標題由 frontmatter 產生
+    body = strip_faq_section(body)                   # LLM 有時把 Q&A 也寫進正文，避免重複
 
     fm = ['---',
           f'title: {yaml_str(title)}',
