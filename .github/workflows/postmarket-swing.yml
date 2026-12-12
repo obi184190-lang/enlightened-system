@@ -1,8 +1,8 @@
 name: 盤後波段戰情室 (18:30 前送達)
 on:
   schedule:
-    # 台北時間平日 17:00（UTC 09:00）開始，T86 三大法人此時已公布。
-    # 全市場海選需 30~60 分鐘，訊息約 18:00 送達；GitHub 排程常延遲，留緩衝確保 18:30 前到
+    # 備援：台北時間平日 17:00（UTC 09:00），T86 三大法人此時已公布。主要由 Claude 排程任務在 17:00 以
+    # workflow_dispatch 準時觸發（見 guard job）。全市場海選需 30~60 分鐘，訊息約 18:00 送達
     - cron: '0 9 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -27,7 +27,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  guard:
+    # 主要由 Claude 排程任務在台北平日 17:00 以 workflow_dispatch 準時觸發，GitHub 排程只當備援。
+    # schedule 觸發時，若比預定時間晚超過 90 分鐘（例如拖到隔天早上，盤中 K 棒會被誤當成當日收盤），
+    # 或預定時間之後已有成功／進行中的執行，就跳過，避免重複或過時推送
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CRON: ${{ github.event.schedule }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          min=$(echo "$CRON" | cut -d' ' -f1); hr=$(echo "$CRON" | cut -d' ' -f2)
+          now=$(date -u +%s)
+          intended=$(date -u -d "$(date -u +%F) $hr:$min" +%s)
+          [ "$intended" -gt "$now" ] && intended=$((intended - 86400))
+          delay=$(( (now - intended) / 60 ))
+          echo "排程 $CRON 預定 $(date -u -d @$intended +%FT%TZ)，延遲 $delay 分鐘"
+          if [ "$delay" -gt 90 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          since=$(date -u -d @$intended +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api -X GET "repos/${{ github.repository }}/actions/workflows/postmarket-swing.yml/runs" \
+                -f created=">=$since" -f per_page=50 \
+                --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }}) | select(.conclusion == \"success\" or .status != \"completed\")] | length")
+          echo "預定時間後已有 $n 次成功或進行中的執行"
+          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+
   report:
+    needs: guard
+    if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 150  # 全市場海選約 1,800 檔，需 30~60 分鐘
     steps:
