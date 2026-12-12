@@ -208,3 +208,6 @@ __marimo__/
 
 # 真實持股（repo 公開，不可 commit）
 positions.yaml
+
+# web/ 的 Next.js 原始碼（上方 lib/ 規則是給 Python 打包用的）
+!web/lib/
