@@ -1,0 +1,87 @@
+name: Auto Marketing Pipeline
+on:
+  schedule:
+    # 台北 06:25（週一～週五）＝ UTC 22:25 週日～週四：晨間日報 → 45 秒短影音腳本
+    - cron: '25 22 * * 0-4'
+    # 台北 16:15（週一～週五）＝ UTC 08:15：盤後監控訊號 → 脫敏 SEO/GEO 部落格文章
+    - cron: '15 8 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '執行模式'
+        required: true
+        default: 'morning'
+        type: choice
+        options: [morning, evening]
+      force_run:
+        description: '日報不是今天／文章已存在時仍照樣產出'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-marketing-pipeline
+  cancel-in-progress: false
+
+jobs:
+  marketing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 決定模式
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          CRON: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then mode="$INPUT_MODE"
+          elif [ "$CRON" = "25 22 * * 0-4" ]; then mode=morning
+          else mode=evening; fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "模式：$mode"
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        # 行銷工廠只需要 requests，不必安裝整套 requirements.txt
+        run: pip install 'requests>=2.31.0'
+
+      - name: Run marketing content engine
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          CAPAFY_URL: ${{ vars.CAPAFY_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_RUN: ${{ github.event.inputs.force_run == 'true' && '1' || '' }}
+        run: python marketing_content_engine.py --mode ${{ steps.mode.outputs.mode }}
+
+      - name: Commit & push generated content
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p web/generated_marketing
+          git add web/generated_marketing/
+          if git diff --cached --quiet; then
+            echo "沒有新內容"; exit 0
+          fi
+          git commit -m "行銷內容：${{ steps.mode.outputs.mode }} $(TZ='Asia/Taipei' date '+%Y-%m-%d %H:%M')"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1
