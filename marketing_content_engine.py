@@ -380,6 +380,10 @@ EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最�
 - 只能使用提供的數據，不可杜撰價位或數字。標示 paywall 的個股，進場價、信心度、目標價、停損價一律寫「{LOCK}」，
   不可推測、不可用均線或其他數字反推；可以描述它的 RSI、MACD、量比與籌碼面。
 - 不得出現「保證」「必漲」「穩賺」，不構成投資建議；文末不用寫免責聲明（系統會自動附上）。
+- 只描述數據與模型訊號，禁止任何指示性語句：不可寫「建議」「進場機會」「應該買進／賣出」「逢低布局」
+  「採取防守策略」「需謹慎評估」等叫人採取行動的話；BUY 只能寫成「模型發出 BUY 訊號」。
+- 禁止推測產業或資金偏好：不可寫「外資偏好某產業」「減碼科技股」「資金輪動到某族群」「顯示大戶布局／機構看好」，
+  只能陳述個股自己的數字與籌碼評級。
 - 正文最後一段自然帶出訂閱誘因：完整點位與信心度在會員方案（{PLAN_TEXT}）。
 - faq 三題要是一般投資人真的會搜尋的問題，回答 60~120 字、可獨立閱讀。
 只回傳 JSON：
@@ -390,9 +394,103 @@ EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最�
   "faq": [{{"q": "問題1", "a": "回答1"}}, {{"q": "問題2", "a": "回答2"}}, {{"q": "問題3", "a": "回答3"}}]}}"""
 
 
-REWRITE_NOTE = (
-    '\n\n以下是你上一版的 JSON，正文約 {n} 字，太長了。請精簡到 1,200~1,500 字：'
+REVISE_NOTE = (
+    '\n\n以下是你上一版的 JSON，需要修正：\n{reasons}\n'
     '保留結論與所有引用的數字（不可改動、不可新增數字），表格最多一個，用相同 JSON 格式回傳。\n')
+
+# 指示性（投資建議）語句：先請 LLM 改寫，仍殘留就機械替換成中性說法
+ADVICE_REPLACEMENTS = [
+    (r'建議投資人', '可觀察'),
+    (r'(?:唯一|最佳|絕佳|難得的)?進場(?:機會|時機|點)', '模型 BUY 訊號'),
+    (r'(?:應該|應|宜|可以|值得)(?:買進|買入|加碼|布局)', '模型訊號偏多'),
+    (r'(?:應該|應|宜|可以)(?:賣出|減碼|出場|停損)', '模型訊號偏弱'),
+    (r'逢低(?:布局|買進|承接)', '留意後續訊號'),
+    (r'採取防守策略', '訊號偏弱'),
+    (r'(?:再|才)?考慮(?:進場|介入|買進)', '留意後續訊號'),
+    (r'(?:需|應|值得)警惕', '訊號偏弱'),
+    (r'需(?:謹慎|審慎)評估', '訊號偏弱'),
+    (r'(?<!投資)建議(?!書)', '可留意'),      # 免責聲明的「投資建議」不動
+]
+# 產業／資金偏好推論：只偵測並請 LLM 改寫，不機械替換（無法安全改寫）
+SECTOR_PATTERNS = [
+    r'(?:偏好|青睞|看好|減碼|撤出|轉向|輪動)[^，。；\n]{0,10}(?:類股|產業|族群|權值股|科技股|電信|海運|航運|半導體)',
+    r'(?:類股|產業|族群|權值股|科技股|電信|海運|航運|半導體)[^，。；\n]{0,6}(?:偏好|青睞|減碼|看好|謹慎|悲觀)',
+    r'(?:顯示|反映)(?:大戶|主力|機構|法人|市場)[^，。；\n]{0,8}(?:布局|看好|偏好|謹慎|悲觀)',
+]
+
+
+def find_advice(text: str) -> List[str]:
+    hits = []
+    for pat, _ in ADVICE_REPLACEMENTS:
+        hits += re.findall(pat, text)
+    return list(dict.fromkeys(hits))
+
+
+def find_sector_claims(text: str) -> List[str]:
+    hits = []
+    for pat in SECTOR_PATTERNS:
+        hits += re.findall(pat, text)
+    return list(dict.fromkeys(hits))
+
+
+def neutralize_advice(text: str) -> Tuple[str, List[str]]:
+    """把殘留的指示性語句換成中性說法，回傳 (新文字, 被換掉的原文)。"""
+    replaced = []
+    for pat, new in ADVICE_REPLACEMENTS:
+        def _sub(m, new=new):
+            replaced.append(m.group(0))
+            return new
+        text = re.sub(pat, _sub, text)
+    return text, replaced
+
+
+def revision_reasons(data: Dict) -> List[str]:
+    text = '\n'.join([str(data.get('title') or ''), str(data.get('description') or ''),
+                      str(data.get('body_markdown') or '')] +
+                     [f"{f.get('q', '')} {f.get('a', '')}" for f in (data.get('faq') or []) if isinstance(f, dict)])
+    reasons = []
+    n = body_length(data)
+    if n > MAX_ARTICLE_CHARS:
+        reasons.append(f'- 正文約 {n} 字，太長了，請精簡到 1,200~1,500 字。')
+    advice = find_advice(text)
+    if advice:
+        reasons.append(f'- 出現指示性（投資建議）用語：{"、".join(advice)}。請改成只描述數據與模型訊號的中性句子。')
+    sector = find_sector_claims(text)
+    if sector:
+        reasons.append(f'- 出現產業／資金偏好推論：{"、".join(sector)}。請刪除推論，只陳述個股數字與籌碼評級。')
+    return reasons
+
+
+def build_evening_notice(title: str, rel_path: str, stats: Dict, body_chars: int, revised: bool,
+                         leaks: int, issues: List[str], advice_fixed: List[str],
+                         sector_left: List[str]) -> List[str]:
+    """盤後完成通知：每次都列出四項品質檢查，通過顯示 ✅、有問題顯示 ⚠️。"""
+    esc = html.escape
+    blocks = ['📝 <b>盤後 SEO 文章已產出</b>',
+              f'標題：{esc(title)}\n檔案：<code>{esc(rel_path)}</code>']
+    checks = ['<b>━━ 品質檢查 ━━</b>']
+    checks.append(f'🔒 付費牆：BUY {stats["buy"]} 檔已上鎖'
+                  + (f'｜⚠️ 攔截外洩數字 {leaks} 處' if leaks else '｜無外洩'))
+    over = body_chars > MAX_ARTICLE_CHARS
+    checks.append(f'📏 字數：正文約 {body_chars:,} 字（上限 {MAX_ARTICLE_CHARS:,}）'
+                  + (f'｜⚠️ <b>字數超標</b>{"（已精簡重寫仍超過）" if revised else ""}' if over
+                     else f'｜✅{"（已精簡重寫）" if revised else ""}'))
+    checks.append('🔢 數字比對：✅ 全部對得上原始資料' if not issues
+                  else f'🔢 數字比對：⚠️ <b>{len(issues)} 處待人工確認</b>')
+    if advice_fixed or sector_left:
+        checks.append(f'⚖️ 合規用語：⚠️ <b>{len(advice_fixed) + len(sector_left)} 處</b>'
+                      + (f'（已自動改寫 {len(advice_fixed)} 處）' if advice_fixed else ''))
+    else:
+        checks.append('⚖️ 合規用語：✅ 未發現指示性語句或產業推論')
+    blocks.append('\n'.join(checks))
+    if issues:
+        blocks.append('<b>🔢 待確認數字</b>\n' + '\n'.join(f'• {esc(m)}' for m in issues[:15]))
+    if advice_fixed:
+        blocks.append('<b>⚖️ 已自動改寫的指示性用語</b>\n' + '\n'.join(
+            f'• {esc(m)}' for m in list(dict.fromkeys(advice_fixed))[:15]))
+    if sector_left:
+        blocks.append('<b>⚖️ 產業推論待人工刪改</b>\n' + '\n'.join(f'• {esc(m)}' for m in sector_left[:15]))
+    return blocks
 
 
 def rsi_zone(rsi) -> str:
@@ -564,39 +662,45 @@ def run_evening() -> int:
     totals = foreign_totals(rows)
     user = build_evening_input(latest, rows, stats, totals)
     data = call_llm(EVENING_SYSTEM, user, temperature=0.3)
-    n = body_length(data)
-    if n > MAX_ARTICLE_CHARS:
-        logger.info(f'✂️ 正文 {n} 字超過 {MAX_ARTICLE_CHARS}，請 LLM 精簡重寫')
+    revised = False
+    reasons = revision_reasons(data)
+    if reasons:                                      # 太長、指示性語句、產業推論 → 請 LLM 修一次
+        logger.info('✂️ 請 LLM 修正：' + ' '.join(reasons))
         try:
-            shorter = call_llm(EVENING_SYSTEM, user + REWRITE_NOTE.format(n=n) +
-                               json.dumps(data, ensure_ascii=False), temperature=0.3)
-            if 0 < body_length(shorter) < n:
-                data = shorter
-        except Exception as e:                       # 精簡失敗就用原稿，不中斷
-            logger.warning(f'⚠️ 精簡重寫失敗，沿用原稿：{e}')
+            fixed = call_llm(EVENING_SYSTEM, user + REVISE_NOTE.format(reasons='\n'.join(reasons)) +
+                             json.dumps(data, ensure_ascii=False), temperature=0.3)
+            if body_length(fixed) > 0 and len(fixed.get('faq') or []) >= 3 and \
+                    len(revision_reasons(fixed)) <= len(reasons) and body_length(fixed) <= body_length(data):
+                data, revised = fixed, True
+        except Exception as e:                       # 修正失敗就用原稿，不中斷
+            logger.warning(f'⚠️ LLM 修正失敗，沿用原稿：{e}')
+    body_chars = body_length(data)
     article = build_article(latest, data, stats)
     article, leaks = scrub_hidden_numbers(article, hidden)
     if leaks:
         logger.warning(f'⚠️ 文章出現 {leaks} 處付費數字，已替換為「{LOCK}」')
+    article, advice_fixed = neutralize_advice(article)
+    if advice_fixed:
+        logger.warning(f'⚠️ 指示性用語已自動改寫：{"、".join(advice_fixed)}')
+    sector_left = find_sector_claims(article)
+    for m in sector_left:
+        logger.warning(f'⚠️ 產業推論待人工刪改：{m}')
 
     issues = check_numbers(article, rows, totals)
     for msg in issues:
         logger.warning(f'⚠️ 數字待查：{msg}')
     path.write_text(article, encoding='utf-8', newline='\n')
-    body_chars = len(re.sub(r'\s', '', article.split('---', 2)[-1]))
     if body_chars < MIN_ARTICLE_CHARS:
-        logger.warning(f'⚠️ 文章僅 {body_chars} 字，低於 {MIN_ARTICLE_CHARS}')
-    logger.info(f'✅ 已寫入 {path.relative_to(ROOT)}（{body_chars} 字）')
+        logger.warning(f'⚠️ 正文僅 {body_chars} 字，低於 {MIN_ARTICLE_CHARS}')
+    if body_chars > MAX_ARTICLE_CHARS:
+        logger.warning(f'⚠️ 正文 {body_chars} 字，超過上限 {MAX_ARTICLE_CHARS}')
+    logger.info(f'✅ 已寫入 {path.relative_to(ROOT)}（正文 {body_chars} 字）')
 
     title = re.search(r'^title: (.*)$', article, re.M)
-    send_telegram([
-        '📝 <b>盤後 SEO 文章已產出</b>',
-        f'標題：{html.escape(json.loads(title.group(1)) if title else latest)}',
-        f'檔案：<code>{html.escape(str(path.relative_to(ROOT)).replace(os.sep, "/"))}</code>',
-        f'字數：約 {body_chars} 字｜BUY {stats["buy"]} 檔已上鎖'
-        + (f'｜攔截外洩數字 {leaks} 處' if leaks else ''),
-    ] + ([f'⚠️ <b>數字待人工確認（{len(issues)}）</b>\n' + '\n'.join(
-        f'• {html.escape(m)}' for m in issues[:15])] if issues else ['✅ 數字比對：全部對得上原始資料']))
+    send_telegram(build_evening_notice(
+        json.loads(title.group(1)) if title else latest,
+        str(path.relative_to(ROOT)).replace(os.sep, '/'),
+        stats, body_chars, revised, leaks, issues, advice_fixed, sector_left))
     return 0
 
 

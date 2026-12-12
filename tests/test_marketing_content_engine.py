@@ -171,3 +171,77 @@ def test_run_evening_rewrites_when_too_long(tmp_path, monkeypatch):
     assert len(calls) == 2 and '太長了' in calls[1]
     md = (tmp_path / '2026-12-11-tw-stock-quant-review.md').read_text(encoding='utf-8')
     assert md.count('聯電收盤') == 100
+
+
+# ── 12-12 12:23 文章實際出現的合規問題 ────────────────────────────────
+ADVICE_SENTENCES = [
+    '中華電(2412)獨家發出BUY訊號，成為唯一進場機會；',
+    '信心度0.37偏低，建議等待更強的技術確認。',
+    '建議投資人優先關注中華電的買訊發展，對權值股則採取防守策略。',
+    '科技權值股普遍陷入弱勢格局，需謹慎評估。',
+]
+SECTOR_SENTENCES = [
+    '反映外資對傳統電信與海運的偏好，對科技權值股的減碼態度明顯。',
+    '籌碼評級「極度強勢」，顯示機構看好後市。',
+    '籌碼評級達「強勢」等級，顯示大戶積極布局。',
+]
+
+
+def test_advice_detected_and_neutralized_but_disclaimer_kept():
+    text = '\n'.join(ADVICE_SENTENCES) + '\n> ⚠️ 免責聲明：' + mce.DISCLAIMER
+    assert len(mce.find_advice(text)) >= 4
+    out, replaced = mce.neutralize_advice(text)
+    assert mce.find_advice(out.replace(mce.DISCLAIMER, '')) == []
+    assert '進場機會' not in out and '建議投資人' not in out and '採取防守策略' not in out
+    assert mce.DISCLAIMER in out                   # 「不構成任何投資建議」不能被改掉
+    assert len(replaced) >= 5
+
+
+def test_sector_claims_detected_neutral_text_not():
+    for s in SECTOR_SENTENCES:
+        assert mce.find_sector_claims(s), s
+    assert mce.find_sector_claims('聯電外資買超 12,512 張，籌碼評級「極度強勢」。') == []
+
+
+def test_revision_reasons():
+    ok = {'title': 't', 'description': 'd', 'body_markdown': '聯電收盤 83.4 元。', 'faq': []}
+    assert mce.revision_reasons(ok) == []
+    bad = dict(ok, body_markdown='x' * 2000 + ADVICE_SENTENCES[0] + SECTOR_SENTENCES[0])
+    r = '\n'.join(mce.revision_reasons(bad))
+    assert '太長' in r and '進場機會' in r and '偏好' in r
+
+
+def test_notice_always_lists_four_checks():
+    ok = mce.build_evening_notice('t', 'web/x.md', {'buy': 1}, 1400, False, 0, [], [], [])
+    text = '\n'.join(ok)
+    for key in ('🔒 付費牆', '📏 字數', '🔢 數字比對：✅', '⚖️ 合規用語：✅'):
+        assert key in text
+    assert '字數超標' not in text
+
+    bad = '\n'.join(mce.build_evening_notice('t', 'web/x.md', {'buy': 1}, 2021, True, 2,
+                                             ['89.4 元 不是 2303 的數據'], ['進場機會'], ['海運的偏好']))
+    assert '字數超標' in bad and '已精簡重寫仍超過' in bad and '2,021' in bad
+    assert '1 處待人工確認' in bad and '89.4 元' in bad
+    assert '⚖️ 合規用語：⚠️' in bad and '已自動改寫 1 處' in bad and '海運的偏好' in bad
+    assert '攔截外洩數字 2 處' in bad
+    assert all(len(m) <= mce.TELEGRAM_LIMIT for m in mce.pack_messages(mce.build_evening_notice(
+        't', 'x', {'buy': 1}, 9999, True, 0, ['x' * 200] * 30, ['y'] * 30, ['z'] * 30)))
+
+
+def test_run_evening_fixes_advice_and_sends_notice(tmp_path, monkeypatch):
+    monkeypatch.setattr(mce, 'BLOG_DIR', tmp_path)
+    monkeypatch.setattr(mce, 'ROOT', tmp_path)
+    monkeypatch.setattr(mce, 'fetch_signals', lambda: REAL)
+    monkeypatch.setattr(mce, 'today_tw', lambda: mce.date(2026, 12, 12))
+    monkeypatch.setenv('DRY_RUN', '1')
+    faq = [{'q': f'問題{i}', 'a': f'回答{i}'} for i in range(1, 4)]
+    # LLM 兩次都寫出指示性語句 → 機械改寫兜底
+    monkeypatch.setattr(mce, 'call_llm', lambda *a, **k: {
+        'title': 't', 'description': 'd', 'keywords': [], 'faq': faq,
+        'body_markdown': '## 重點\n中華電成為唯一進場機會。聯電收盤 83.4 元。'})
+    sent = []
+    monkeypatch.setattr(mce, 'send_telegram', lambda blocks: sent.append('\n'.join(blocks)) or True)
+    assert mce.run_evening() == 0
+    md = (tmp_path / '2026-12-11-tw-stock-quant-review.md').read_text(encoding='utf-8')
+    assert '進場機會' not in md and mce.DISCLAIMER in md
+    assert '⚖️ 合規用語：⚠️' in sent[0] and '🔢 數字比對：✅' in sent[0] and '📏 字數' in sent[0]
