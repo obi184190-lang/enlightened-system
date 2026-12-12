@@ -9,7 +9,7 @@ npm run build
 
 ## 部署（Vercel）
 - Root Directory 設為 `web`
-- 環境變數見 `.env.example`：`SITE_URL`（必填，sitemap / canonical 用）、`NEXT_PUBLIC_CAPAFY_URL`、
+- 環境變數見 `.env.example`：正式網址寫死在 `lib/site.ts` 的 `SITE_URL`（https://enlightened-system.vercel.app），換網域時改那一行；`NEXT_PUBLIC_CAPAFY_URL`、
   `SUPABASE_URL` + `SUPABASE_ANON_KEY`（AI 診股沙盒；未設定時沙盒顯示示範模式）
 - 沙盒只能用 anon / `sb_publishable_` 金鑰，不要放 service_role
 

@@ -1,7 +1,10 @@
 // 全站常數：改訂閱連結或方案文字只需改這裡（或設定環境變數）
 export const CAPAFY_URL = process.env.NEXT_PUBLIC_CAPAFY_URL || 'https://capafy.com';
 
-export const SITE_URL = (process.env.SITE_URL || 'http://localhost:3000').replace(/\/+$/, '');
+// 正式網址（sitemap、robots、canonical、JSON-LD 都用這個）。
+// 刻意寫死、不讀環境變數：Vercel 的專案專屬網址（*-projects.vercel.app）若被設成 SITE_URL，
+// Google Search Console 會判定 sitemap 為「不允許的網址」。換網域時只改這一行。
+export const SITE_URL = 'https://enlightened-system.vercel.app';
 export const SITE_NAME = '開明體系台股量化情報專家';
 export const SITE_DESCRIPTION =
   '每日 06:15 國際台股連動日報、16:00 盤後個股量化監控：以 RSI、MACD、量能與外資籌碼建構的台股 AI 量化情報。';
