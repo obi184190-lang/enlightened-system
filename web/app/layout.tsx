@@ -11,6 +11,8 @@ export const metadata: Metadata = {
   description: SITE_DESCRIPTION,
   alternates: { canonical: '/' },
   openGraph: { type: 'website', locale: 'zh_TW', siteName: SITE_NAME, url: SITE_URL },
+  // Google Search Console 網域驗證（輸出 <meta name="google-site-verification" ...>）
+  verification: { google: 'yRZvWkl8NLZE76zYEsnrBwy5oD4JlQjKXmDOMyyAWEs' },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
