@@ -19,6 +19,7 @@ SniperHunter Core - 台股全市場 AI 紀律波段海選
 """
 
 import html
+import io
 import os
 import sys
 import time
@@ -61,7 +62,8 @@ def get_all_tw_tickers() -> list:
         try:
             resp = requests.get(url, headers=headers, timeout=30)
             resp.encoding = "big5"
-            df = pd.read_html(resp.text)[0]
+            # pandas 3 起 read_html 不再接受 HTML 字串（會當成檔名），要包成 StringIO
+            df = pd.read_html(io.StringIO(resp.text))[0]
             for val in df[0].dropna():
                 parts = str(val).split("　")
                 if len(parts) != 2:
