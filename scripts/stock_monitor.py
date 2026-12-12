@@ -180,9 +180,15 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
         return None
 
 
+# 有 URL 且至少有一把金鑰才算有設定（寫入時優先用 service_role）
+SUPABASE_CONFIGURED = bool(SUPABASE_URL and (SUPABASE_SERVICE_ROLE_KEY or SUPABASE_ANON_KEY))
+# main() 執行後的 Supabase 寫入統計，供結尾判斷是否要讓 workflow 失敗
+SUPABASE_STATS = {'trade_logs_ok': 0, 'signals_ok': None}
+
+
 def save_to_supabase(data: Dict) -> bool:
     """儲存到 Supabase"""
-    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+    if not SUPABASE_CONFIGURED:
         print("⚠️ Supabase 未配置")
         return False
 
@@ -198,7 +204,14 @@ def save_to_supabase(data: Dict) -> bool:
         if response.status_code in [200, 201]:
             return True
         else:
-            print(f"⚠️ Supabase 寫入失敗: {response.status_code} {response.text[:300]}")
+            # 只印 code / message，不印 details（可能含整筆寫入值）
+            key_type = 'service_role' if SUPABASE_SERVICE_ROLE_KEY else 'anon'
+            try:
+                err = response.json()
+                body = f"{err.get('code', '')} {err.get('message', '')}".strip()
+            except ValueError:
+                body = (response.text or '').strip().replace('\n', ' ')
+            print(f"⚠️ Supabase 寫入失敗: {response.status_code} (key={key_type}) {body[:300]}")
             return False
 
     except Exception as e:
@@ -408,7 +421,8 @@ def main():
             db_data['foreign_holding_pct'] = foreign_data['foreign_holding_pct'] if foreign_data else None
             db_data['chip_strength'] = foreign_data['strength'] if foreign_data else None
 
-        save_to_supabase(db_data)
+        if save_to_supabase(db_data):
+            SUPABASE_STATS['trade_logs_ok'] += 1
 
         # 與 Telegram 訊息一致：BUY 才有目標價 +15% / 止損 -5%
         foreign_for_row = foreign_data_all.get(stock_code) if PHASE_5_2_3_ENABLED else None
@@ -449,13 +463,15 @@ def main():
     if signal_rows:
         print("\n" + "=" * 60)
         print("🗄️ 寫入 Supabase stock_monitor_signals...")
-        upsert_stock_signals(signal_rows)
+        SUPABASE_STATS['signals_ok'] = upsert_stock_signals(signal_rows)
 
     # 摘要
     print("\n" + "=" * 60)
     print("📊 執行摘要")
     print("=" * 60)
     print(f"分析股票: {len(results)}/{len(stock_codes)}")
+    if SUPABASE_CONFIGURED:
+        print(f"Supabase 寫入: {SUPABASE_STATS['trade_logs_ok']}/{len(results)}")
 
     buy_signals = [r for r in results if r['signal'] == 'BUY']
     if buy_signals:
@@ -487,3 +503,20 @@ if __name__ == '__main__':
     if not results:
         print("❌ 本次沒有任何股票取得數據，標記為失敗")
         sys.exit(1)
+
+    # Supabase 寫入失敗也要讓 workflow 失敗，觸發 Telegram 告警
+    # （2026-11 專案暫停、金鑰 401 時只印警告、job 仍顯示成功，好幾天沒人發現）
+    if SUPABASE_URL and not SUPABASE_CONFIGURED:
+        print("❌ 有 SUPABASE_URL 但沒有任何金鑰，標記為失敗")
+        sys.exit(1)
+    if SUPABASE_CONFIGURED:
+        ok = SUPABASE_STATS['trade_logs_ok']
+        if ok == 0:
+            print("❌ Supabase trade_logs 寫入全數失敗，標記為失敗")
+            sys.exit(1)
+        if SUPABASE_STATS['signals_ok'] is False:
+            print("❌ Supabase stock_monitor_signals 寫入失敗，標記為失敗")
+            sys.exit(1)
+        # 部分失敗（例如單次網路抖動）不讓 job 失敗，只在 run 頁面顯示警告
+        if ok < len(results):
+            print(f"::warning::Supabase trade_logs 部分寫入失敗：{ok}/{len(results)}")
