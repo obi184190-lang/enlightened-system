@@ -6,6 +6,7 @@
 用法：
   python marketing_content_engine.py --mode morning   # 晨間：日報 → 45 秒短影音腳本 → Telegram
   python marketing_content_engine.py --mode evening   # 盤後：監控訊號（脫敏）→ SEO/GEO 文章 → web/ 部落格
+  python marketing_content_engine.py --mode notify    # 盤後文章 push 成功後：Gmail 寄純文字摘要信
 
 讀取的 Supabase 資料表（與 scripts/supabase_publisher.py、supabase/schema.sql 對齊）：
   daily_macro_reports   ：report_date, session_type, full_markdown, created_at
@@ -22,6 +23,9 @@
   LLM_MODEL                                  選填，預設 gpt-4o-mini
   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID       推送
   CAPAFY_URL                                 選填，覆蓋預設訂閱連結
+  EVENING_SUMMARY_PATH                       evening 產出摘要 JSON 的路徑（notify 讀取）；請放在 repo 外
+  GMAIL_USER / GMAIL_APP_PASSWORD            notify 用的 Gmail 帳號與應用程式密碼
+  NOTIFY_EMAIL_TO                            選填，收件人，預設 obi184190+butler@gmail.com
   MORNING_WAIT_MINUTES                       選填，晨間等待當日日報的分鐘數，預設 15
   FORCE_RUN=1                                日報不是今天 / 文章已存在時仍照樣產出
   DRY_RUN=1                                  只印出內容，不推送 Telegram（evening 仍會寫檔）
@@ -36,9 +40,11 @@ import json
 import logging
 import os
 import re
+import smtplib
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -54,6 +60,9 @@ logger = logging.getLogger('marketing')
 # ── 可調整常數 ───────────────────────────────────────────────────
 CAPAFY_URL = os.getenv('CAPAFY_URL') or 'https://capafy.com'   # 訂閱連結：改這裡即可
 SITE_NAME = '開明體系台股量化情報專家'
+SITE_URL = 'https://enlightened-system.vercel.app'              # 與 web/lib/site.ts 一致
+NOTIFY_EMAIL_TO = os.getenv('NOTIFY_EMAIL_TO') or 'obi184190+butler@gmail.com'
+SMTP_HOST, SMTP_PORT = 'smtp.gmail.com', 465
 PLAN_TEXT = '3 天免費試用・每月 150 次調用・US$6.6/月'
 LOCK = '🔒 會員限定'
 DISCLAIMER = ('本內容僅為量化模型之資訊整理與教育用途，不構成任何投資建議或證券買賣推介；'
@@ -697,18 +706,74 @@ def run_evening() -> int:
     logger.info(f'✅ 已寫入 {path.relative_to(ROOT)}（正文 {body_chars} 字）')
 
     title = re.search(r'^title: (.*)$', article, re.M)
+    title = json.loads(title.group(1)) if title else latest
+    write_evening_summary({'date': latest, 'title': title, 'body_chars': body_chars,
+                           'buy_locked': stats['buy'], 'url': f'{SITE_URL}/blog/{path.stem}',
+                           'file': str(path.relative_to(ROOT)).replace(os.sep, '/')})
     send_telegram(build_evening_notice(
-        json.loads(title.group(1)) if title else latest,
+        title,
         str(path.relative_to(ROOT)).replace(os.sep, '/'),
         stats, body_chars, revised, leaks, issues, advice_fixed, sector_left))
     return 0
 
 
+# ── notify：盤後文章 push 成功後寄 Gmail 摘要信 ─────────────────
+def write_evening_summary(summary: Dict) -> None:
+    """把本次文章摘要寫到 EVENING_SUMMARY_PATH，供 push 成功後的 --mode notify 讀取。"""
+    target = (os.getenv('EVENING_SUMMARY_PATH') or '').strip()
+    if not target:
+        return
+    try:
+        Path(target).write_text(json.dumps(summary, ensure_ascii=False), encoding='utf-8')
+    except OSError as e:                             # 摘要寫不出來只影響寄信，不中斷產文
+        logger.warning(f'⚠️ 無法寫入摘要 {target}：{e}')
+
+
+def build_email(summary: Dict, sender: str, to: str) -> EmailMessage:
+    msg = EmailMessage()
+    msg['Subject'] = f'[籌碼官] 台股盤後 SEO 文章已產出 - {summary["date"]}'
+    msg['From'] = sender
+    msg['To'] = to
+    msg.set_content('\n'.join([
+        '盤後 SEO 文章已產出並推送到 main。',
+        '',
+        f'文章標題：{summary["title"]}',
+        f'正文字數：約 {int(summary["body_chars"]):,} 字',
+        f'BUY 上鎖檔數：{summary["buy_locked"]} 檔',
+        f'官網文章連結：{summary["url"]}',
+        '',
+        '（官網由 Vercel 重新部署，連結可能需數分鐘後才能開啟）',
+        '',
+        f'— {SITE_NAME} 自動通知',
+    ]), charset='utf-8')
+    return msg
+
+
+def run_notify() -> int:
+    target = (os.getenv('EVENING_SUMMARY_PATH') or '').strip()
+    if not target or not Path(target).is_file():
+        logger.info('ℹ️ 本次沒有新文章摘要，不寄信')
+        return 0
+    summary = json.loads(Path(target).read_text(encoding='utf-8'))
+    user = (os.getenv('GMAIL_USER') or '').strip()
+    password = re.sub(r'\s', '', os.getenv('GMAIL_APP_PASSWORD') or '')   # 應用程式密碼常帶空格
+    if not user or not password:
+        raise RuntimeError('未設定 GMAIL_USER 或 GMAIL_APP_PASSWORD')
+    msg = build_email(summary, user, NOTIFY_EMAIL_TO)
+    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=TIMEOUT) as smtp:
+        smtp.login(user, password)
+        smtp.send_message(msg)
+    logger.info(f'📧 已寄出摘要信：{msg["Subject"]}')
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description='開明體系 AI 行銷內容工廠')
-    p.add_argument('--mode', required=True, choices=['morning', 'evening'])
+    p.add_argument('--mode', required=True, choices=['morning', 'evening', 'notify'])
     args = p.parse_args(argv)
     try:
+        if args.mode == 'notify':
+            return run_notify()
         return run_morning() if args.mode == 'morning' else run_evening()
     except Exception as e:
         logger.error(f'❌ {args.mode} 失敗：{e}')

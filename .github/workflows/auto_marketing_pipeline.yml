@@ -67,9 +67,12 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FORCE_RUN: ${{ github.event.inputs.force_run == 'true' && '1' || '' }}
+          # 盤後文章摘要（放 repo 外，不會被 commit），push 成功後寄信用
+          EVENING_SUMMARY_PATH: ${{ runner.temp }}/evening_summary.json
         run: python marketing_content_engine.py --mode ${{ steps.mode.outputs.mode }}
 
       - name: Commit & push generated content
+        id: push
         if: always()
         run: |
           git config user.name "github-actions[bot]"
@@ -81,7 +84,22 @@ jobs:
           fi
           git commit -m "行銷內容：${{ steps.mode.outputs.mode }} $(TZ='Asia/Taipei' date '+%Y-%m-%d %H:%M')"
           for i in 1 2 3; do
-            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             sleep 5
           done
           exit 1
+
+      - name: Email notification (Gmail)
+        # 只在盤後模式、且這次確實有新內容 push 到 main 時寄信
+        if: steps.mode.outputs.mode == 'evening' && steps.push.outputs.pushed == 'true'
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          NOTIFY_EMAIL_TO: obi184190+butler@gmail.com
+          EVENING_SUMMARY_PATH: ${{ runner.temp }}/evening_summary.json
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python marketing_content_engine.py --mode notify

@@ -245,3 +245,82 @@ def test_run_evening_fixes_advice_and_sends_notice(tmp_path, monkeypatch):
     md = (tmp_path / '2026-12-11-tw-stock-quant-review.md').read_text(encoding='utf-8')
     assert '進場機會' not in md and mce.DISCLAIMER in md
     assert '⚖️ 合規用語：⚠️' in sent[0] and '🔢 數字比對：✅' in sent[0] and '📏 字數' in sent[0]
+
+
+# ── 盤後 push 成功後的 Gmail 摘要信 ──────────────────────────────────
+SUMMARY = {'date': '2026-12-11', 'title': '12/11 台股量化復盤', 'body_chars': 1234,
+           'buy_locked': 2, 'url': f'{mce.SITE_URL}/blog/2026-12-11-tw-stock-quant-review',
+           'file': 'web/generated_marketing/blog/2026-12-11-tw-stock-quant-review.md'}
+
+
+def test_build_email_subject_and_body():
+    msg = mce.build_email(SUMMARY, 'bot@gmail.com', 'obi184190+butler@gmail.com')
+    assert msg['Subject'] == '[籌碼官] 台股盤後 SEO 文章已產出 - 2026-12-11'
+    assert msg['To'] == 'obi184190+butler@gmail.com'
+    assert msg.get_content_type() == 'text/plain'
+    body = msg.get_content()
+    for s in ('12/11 台股量化復盤', '1,234 字', 'BUY 上鎖檔數：2 檔',
+              'https://enlightened-system.vercel.app/blog/2026-12-11-tw-stock-quant-review'):
+        assert s in body
+
+
+def test_run_evening_writes_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(mce, 'BLOG_DIR', tmp_path / 'blog')
+    monkeypatch.setattr(mce, 'ROOT', tmp_path)
+    monkeypatch.setattr(mce, 'fetch_signals', lambda: REAL)
+    monkeypatch.setattr(mce, 'today_tw', lambda: mce.date(2026, 12, 12))
+    monkeypatch.setenv('DRY_RUN', '1')
+    summary_path = tmp_path / 'summary.json'
+    monkeypatch.setenv('EVENING_SUMMARY_PATH', str(summary_path))
+    faq = [{'q': f'問題{i}', 'a': f'回答{i}'} for i in range(1, 4)]
+    monkeypatch.setattr(mce, 'call_llm', lambda *a, **k: {
+        'title': '標題 A', 'description': 'd', 'keywords': ['台股'],
+        'body_markdown': '## 重點\n' + '聯電收盤 83.4 元。' * 100, 'faq': faq})
+    assert mce.run_evening() == 0
+    s = mce.json.loads(summary_path.read_text(encoding='utf-8'))
+    assert s['date'] == '2026-12-11' and s['title'] == '標題 A'
+    assert s['url'] == 'https://enlightened-system.vercel.app/blog/2026-12-11-tw-stock-quant-review'
+    assert s['body_chars'] > 0 and isinstance(s['buy_locked'], int)
+
+
+def test_run_notify_skips_without_summary(tmp_path, monkeypatch):
+    monkeypatch.setenv('EVENING_SUMMARY_PATH', str(tmp_path / 'missing.json'))
+    monkeypatch.setattr(mce.smtplib, 'SMTP_SSL', lambda *a, **k: (_ for _ in ()).throw(AssertionError))
+    assert mce.run_notify() == 0
+
+
+def test_run_notify_sends_via_gmail(tmp_path, monkeypatch):
+    p = tmp_path / 'summary.json'
+    p.write_text(mce.json.dumps(SUMMARY, ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setenv('EVENING_SUMMARY_PATH', str(p))
+    monkeypatch.setenv('GMAIL_USER', 'bot@gmail.com')
+    monkeypatch.setenv('GMAIL_APP_PASSWORD', 'abcd efgh ijkl mnop')
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            sent['host'] = (host, port)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def login(self, u, pw):
+            sent['login'] = (u, pw)
+        def send_message(self, msg):
+            sent['msg'] = msg
+
+    monkeypatch.setattr(mce.smtplib, 'SMTP_SSL', FakeSMTP)
+    assert mce.run_notify() == 0
+    assert sent['host'] == ('smtp.gmail.com', 465)
+    assert sent['login'] == ('bot@gmail.com', 'abcdefghijklmnop')
+    assert sent['msg']['Subject'].endswith('2026-12-11')
+
+
+def test_notify_missing_credentials_fails(tmp_path, monkeypatch):
+    p = tmp_path / 'summary.json'
+    p.write_text(mce.json.dumps(SUMMARY), encoding='utf-8')
+    monkeypatch.setenv('EVENING_SUMMARY_PATH', str(p))
+    monkeypatch.delenv('GMAIL_USER', raising=False)
+    monkeypatch.delenv('GMAIL_APP_PASSWORD', raising=False)
+    monkeypatch.setattr(mce, 'send_telegram', lambda blocks: True)
+    assert mce.main(['--mode', 'notify']) == 1

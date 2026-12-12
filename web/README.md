@@ -16,4 +16,5 @@ npm run build
 ## 內容來源
 `generated_marketing/blog/*.md` 由根目錄 `marketing_content_engine.py --mode evening` 產生，
 GitHub Actions（`.github/workflows/auto_marketing_pipeline.yml`）commit 回 main 後觸發重新部署。
+push 成功後會用 Gmail SMTP 寄摘要信到 `obi184190+butler@gmail.com`；需在 GitHub Secrets 設定 `GMAIL_USER` 與 `GMAIL_APP_PASSWORD`（Google 帳戶的應用程式密碼）。
 訂閱連結與方案文字集中在 `lib/site.ts`。
