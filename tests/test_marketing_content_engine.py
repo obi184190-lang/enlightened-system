@@ -247,6 +247,96 @@ def test_run_evening_fixes_advice_and_sends_notice(tmp_path, monkeypatch):
     assert '⚖️ 合規用語：⚠️' in sent[0] and '🔢 數字比對：✅' in sent[0] and '📏 字數' in sent[0]
 
 
+# ── 晨間短影音：長度檢查、精簡重寫、影片 caption ─────────────────────
+def _morning_data(script_len=200, card_len=10):
+    return {'titles': ['標題一', '標題二', '標題三'],
+            'script': '台' * script_len,
+            'cards': ['卡' * card_len] * 5,
+            'post': '貼文 #台股'}
+
+
+def test_morning_length_ok_no_rewrite(monkeypatch):
+    monkeypatch.setattr(mce, 'call_llm',
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError('不該重寫')))
+    data = _morning_data()
+    assert mce.morning_length_issues(data) == []
+    assert mce.ensure_morning_length(data) is data
+
+
+def test_morning_length_rewrite_once_when_script_too_long(monkeypatch):
+    calls = []
+
+    def fake_llm(system, user, temperature=0.7):
+        calls.append((system, user))
+        return _morning_data(script_len=210, card_len=12)
+
+    monkeypatch.setattr(mce, 'call_llm', fake_llm)
+    out = mce.ensure_morning_length(_morning_data(script_len=314))
+    assert len(calls) == 1 and '314' in calls[0][1]
+    assert len(out['script']) == 210 and mce.morning_length_issues(out) == []
+
+
+def test_morning_length_rewrite_when_card_too_long_and_still_over_accepted(monkeypatch):
+    calls = []
+
+    def fake_llm(system, user, temperature=0.7):
+        calls.append(user)
+        return _morning_data(script_len=300, card_len=20)   # 重寫後仍超標
+
+    monkeypatch.setattr(mce, 'call_llm', fake_llm)
+    out = mce.ensure_morning_length(_morning_data(card_len=25))
+    assert len(calls) == 1                                  # 只重寫一次，不無限迴圈
+    assert len(out['script']) == 300                        # 接受現稿
+
+
+def test_morning_rewrite_keeps_titles_and_post_if_missing(monkeypatch):
+    monkeypatch.setattr(mce, 'call_llm', lambda *a, **k: {
+        'script': '台' * 200, 'cards': ['卡'] * 5})
+    out = mce.ensure_morning_length(_morning_data(script_len=314))
+    assert out['titles'] == ['標題一', '標題二', '標題三'] and out['post'] == '貼文 #台股'
+
+
+def test_build_video_caption_truncates_to_1024():
+    caption = mce.build_video_caption('標題', '貼' * 2000)
+    assert len(caption) == mce.TELEGRAM_CAPTION_LIMIT == 1024
+    assert caption.startswith('標題') and caption.endswith('…')
+    assert mce.build_video_caption('標題', '貼文') == '標題\n\n貼文'
+    assert mce.build_video_caption('', '貼文') == '貼文'
+
+
+def test_send_telegram_video_dry_run(monkeypatch, capsys):
+    monkeypatch.setenv('DRY_RUN', '1')
+    assert mce.send_telegram_video('/tmp/whatever.mp4', 'caption') is True
+    assert 'DRY_RUN' in capsys.readouterr().out
+
+
+def test_run_morning_short_video_disabled(monkeypatch):
+    monkeypatch.setattr(mce, 'wait_for_today_macro',
+                        lambda: {'report_date': '2026-12-11', 'session_type': 'morning',
+                                 'full_markdown': '日報'})
+    monkeypatch.setattr(mce, 'call_llm', lambda *a, **k: _morning_data())
+    sent = []
+    monkeypatch.setattr(mce, 'send_telegram', lambda blocks: sent.append(blocks) or True)
+    monkeypatch.setenv('SHORT_VIDEO', '0')
+    assert mce.run_morning() == 0 and len(sent) == 2
+
+
+def test_run_morning_video_failure_returns_1_and_notifies(monkeypatch):
+    monkeypatch.setattr(mce, 'wait_for_today_macro',
+                        lambda: {'report_date': '2026-12-11', 'session_type': 'morning',
+                                 'full_markdown': '日報'})
+    monkeypatch.setattr(mce, 'call_llm', lambda *a, **k: _morning_data())
+    monkeypatch.setattr(mce, 'send_telegram', lambda blocks: True)
+    monkeypatch.delenv('SHORT_VIDEO', raising=False)
+    notified = []
+    monkeypatch.setattr(mce, 'notify_failure', lambda mode, err: notified.append((mode, err)))
+    # short_video 模組不存在於測試環境路徑時 import 會失敗 → 應通知並回傳 1
+    import sys as _sys
+    monkeypatch.setitem(_sys.modules, 'short_video', None)
+    assert mce.run_morning() == 1
+    assert notified and notified[0][0] == 'morning-video'
+
+
 # ── 盤後 push 成功後的 Gmail 摘要信 ──────────────────────────────────
 SUMMARY = {'date': '2026-12-11', 'title': '12/11 台股量化復盤', 'body_chars': 1234,
            'buy_locked': 2, 'url': f'{mce.SITE_URL}/blog/2026-12-11-tw-stock-quant-review',
