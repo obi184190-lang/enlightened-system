@@ -128,6 +128,22 @@ def render_signals(rows: list) -> str:
     return '\n'.join(out).rstrip()
 
 
+def monitored_codes() -> list:
+    """全部監控股票代號（排序後），供查無單一股票時列出可查範圍。"""
+    rows = query('stock_monitor_signals', {'select': 'stock_code', 'order': 'stock_code.asc'})
+    return [str(r['stock_code']) for r in rows if r.get('stock_code')]
+
+
+def render_not_monitored(symbol: str, codes: list) -> str:
+    shown = codes[:30]
+    listing = '、'.join(shown)
+    if len(codes) > len(shown):
+        listing += f'……（共 {len(codes)} 檔）'
+    return (f'查無 {symbol} 的監控訊號。{symbol} 目前不在開明體系監控清單中。\n'
+            f'目前監控清單代號：{listing if listing else "（清單目前無資料）"}\n'
+            '可以改問清單內的股票，或問今日《國際台股聯動日報》重點。')
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description='讀取開明體系 Supabase 最新報告／訊號')
     p.add_argument('--mode', required=True, choices=['macro', 'signals'])
@@ -139,8 +155,9 @@ def main(argv=None) -> int:
     if args.mode == 'macro':
         rows = fetch_macro(args.session)
         if not rows:
-            print('查無日報資料。')
-            return 1
+            print('查無日報資料。可能是當日日報尚未產出（平日約 06:15 更新），'
+                  '或資料表尚無紀錄；請稍後再試，或先詢問監控股票訊號。')
+            return 0
         if args.json:
             print(json.dumps(rows[0], ensure_ascii=False, indent=2))
         else:
@@ -151,8 +168,14 @@ def main(argv=None) -> int:
 
     rows = fetch_signals(args.symbol)
     if not rows:
-        print(f"查無 {args.symbol} 的監控訊號。" if args.symbol else '查無監控訊號資料。')
-        return 1
+        if args.symbol:
+            # 正常查詢結果（不在監控清單），不是錯誤：exit 0 讓 agent 照實轉述
+            symbol = args.symbol.strip().upper().removesuffix('.TW')
+            print(render_not_monitored(symbol, monitored_codes()))
+        else:
+            print('查無監控訊號資料。可能是當日監控尚未執行（平日 09:07／12:02／16:00 更新），'
+                  '或資料表尚無紀錄；請稍後再試。')
+        return 0
     print(json.dumps(rows, ensure_ascii=False, indent=2) if args.json else render_signals(rows))
     return 0
 
