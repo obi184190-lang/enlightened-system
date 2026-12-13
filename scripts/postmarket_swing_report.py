@@ -38,12 +38,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import risk_rules as rr  # noqa: E402
 import SniperHunter_Core as sniper  # noqa: E402
 import swing_filter  # noqa: E402
-from supabase_publisher import _config, build_headers, publish_macro_report  # noqa: E402
+from supabase_publisher import (_config, build_headers, delete_stock_signals_by_signal,  # noqa: E402
+                                publish_macro_report, upsert_stock_signals)
 
 TW_TZ = timezone(timedelta(hours=8))
 ENTRY_LOOKBACK = 20     # 觸價進場 = 近 20 日最高價 + 1 檔
 LIMIT_TICKS = 2         # 觸價後限價 = 觸價 + 2 檔
-TOP_N = 5               # 海選取評分前 5 名，供人工拍板
+TOP_N = 5               # 報告顯示評分前 5 名，供人工拍板
+SWING_TOP_N = 20        # 另保留評分前 20 名寫入監控訊號表（signal=SWING），供 Capafy 查詢
 TELEGRAM_LIMIT = 3900
 
 
@@ -120,11 +122,77 @@ def scan_market(rules: rr.RiskRules, cfg: Dict, skip_codes: List[str]) -> Dict:
             print(f"✨ 命中 {res['name']}({res['code']}) 評分 {res['score']}")
         if (i + 1) % 50 == 0:  # 避免 Yahoo Finance 限流
             time.sleep(1.5)
-    top = sorted(hits, key=lambda r: r['score'], reverse=True)[:TOP_N]
+    ranked = sorted(hits, key=lambda r: r['score'], reverse=True)
+    top = ranked[:TOP_N]
     for row in top:
         _, hist = swing_filter.fetch_history(row['code'], period='3mo')
         row['plan'] = entry_plan(rules, hist) if hist is not None and len(hist) >= ENTRY_LOOKBACK else None
-    return {'scanned': len(stocks), 'hits': len(hits), 'top': top}
+    # 報告仍只顯示前 TOP_N；swing_top 保留前 SWING_TOP_N 名供寫入監控訊號表
+    return {'scanned': len(stocks), 'hits': len(hits), 'top': top,
+            'swing_top': ranked[:SWING_TOP_N]}
+
+
+# ── 海選結果寫入監控訊號表 ───────────────────────────────────────
+def read_core_codes(path: str = None) -> set:
+    """讀 stocks.txt 核心監控清單代號（海選寫入時跳過，避免覆蓋盤中完整指標）。"""
+    if path is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            'stocks.txt')
+    codes = set()
+    try:
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith('#'):
+                    codes.add(line.split(',')[0].strip())
+    except FileNotFoundError:
+        print('⚠️ stocks.txt 未找到，海選寫入不跳過任何代號')
+    return codes
+
+
+def build_swing_signal_rows(hits: List[Dict], core_codes: set, scan_date: str = None) -> List[Dict]:
+    """把海選 hits 組成 stock_monitor_signals 的列（signal='SWING'）。
+
+    跳過核心清單代號；confidence = score/100 夾在 0~1；plan 只有報告前 5 名有，
+    其餘 target_price 為 None。技術指標欄位（ma20/ma50/rsi/macd/chip_rating）留空。
+    """
+    now = datetime.now(TW_TZ).isoformat()
+    rows = []
+    for h in hits:
+        code = str(h['code'])
+        if code in core_codes:
+            continue
+        plan = h.get('plan') or {}
+        rows.append({
+            'stock_code': code,
+            'stock_name': h.get('name'),
+            'signal': 'SWING',
+            'confidence': round(max(0.0, min(1.0, (h.get('score') or 0) / 100)), 4),
+            'price': h.get('close_price'),
+            'ma20': None,
+            'ma50': None,
+            'rsi': None,
+            'macd_status': None,
+            'vol_ratio': h.get('vol_ratio'),
+            'foreign_net_buy': h.get('chip_net_lots'),
+            'chip_rating': None,
+            'data_date': scan_date or h.get('scan_date'),
+            'target_price': plan.get('trigger'),
+            'stop_loss': h.get('stop_loss_price'),
+            'updated_at': now,
+        })
+    return rows
+
+
+def publish_swing_signals(scan: Dict, today: str) -> None:
+    """清掉上一批 SWING 列後，寫入本批海選前段（失敗只警告，不影響報告推送）。"""
+    rows = build_swing_signal_rows(scan.get('swing_top', []), read_core_codes(), today)
+    delete_stock_signals_by_signal('SWING')
+    if rows:
+        print(f'🗄️ 海選 {len(rows)} 檔寫入 stock_monitor_signals（signal=SWING）...')
+        upsert_stock_signals(rows)
+    else:
+        print('ℹ️ 本批海選無可寫入的 SWING 列（無命中或皆為核心清單）')
 
 
 # ── 訊息排版 ─────────────────────────────────────────────────────
@@ -284,6 +352,7 @@ def main() -> int:
         print('\nℹ️ DRY_RUN=1，不推送、不寫 Supabase')
         return 0
     send_telegram(report)
+    publish_swing_signals(scan, today)
     sniper.save_candidates([{k: v for k, v in c.items() if k != 'plan'} for c in scan['top']])
     publish_macro_report(report, session_type='postmarket_swing', report_date=today)
     return 0
