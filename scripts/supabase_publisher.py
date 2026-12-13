@@ -182,3 +182,25 @@ def upsert_stock_signals(signals: Iterable[Dict]) -> bool:
     except Exception as e:
         logger.warning(f'⚠️ Supabase 訊號寫入錯誤: {e}')
     return False
+
+
+def delete_stock_signals_by_signal(signal: str) -> bool:
+    """
+    刪除 stock_monitor_signals 中指定 signal 的所有列（例如清掉上一批海選 SWING，
+    避免過期海選股一直留在表裡）。失敗只警告、不丟例外。
+    """
+    cfg = _config()
+    if not cfg:
+        return False
+    url, key = cfg
+    try:
+        resp = requests.delete(f'{url}/rest/v1/{SIGNALS_TABLE}',
+                               headers=build_headers(key),
+                               params={'signal': f'eq.{signal}'}, timeout=TIMEOUT)
+        if resp.status_code in (200, 204):
+            logger.info(f'✅ 已刪除 {SIGNALS_TABLE} 中 signal={signal} 的舊列')
+            return True
+        logger.warning(f'⚠️ Supabase 刪除 signal={signal} 失敗: {resp.status_code} {resp.text[:300]}')
+    except Exception as e:
+        logger.warning(f'⚠️ Supabase 刪除 signal={signal} 錯誤: {e}')
+    return False
