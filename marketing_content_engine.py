@@ -4,7 +4,7 @@
 開明體系 - AI 行銷內容工廠（獲客與訂閱變現）
 
 用法：
-  python marketing_content_engine.py --mode morning   # 晨間：日報 → 45 秒短影音腳本 → Telegram
+  python marketing_content_engine.py --mode morning   # 晨間：日報 → 45 秒短影音腳本＋影片 → Telegram
   python marketing_content_engine.py --mode evening   # 盤後：監控訊號（脫敏）→ SEO/GEO 文章 → web/ 部落格
   python marketing_content_engine.py --mode notify    # 盤後文章 push 成功後：Gmail 寄純文字摘要信
 
@@ -27,6 +27,7 @@
   GMAIL_USER / GMAIL_APP_PASSWORD            notify 用的 Gmail 帳號與應用程式密碼
   NOTIFY_EMAIL_TO                            選填，收件人，預設 obi184190+butler@gmail.com
   MORNING_WAIT_MINUTES                       選填，晨間等待當日日報的分鐘數，預設 15
+  SHORT_VIDEO=0                              停用晨間短影音影片步驟（只送腳本文字）
   FORCE_RUN=1                                日報不是今天 / 文章已存在時仍照樣產出
   DRY_RUN=1                                  只印出內容，不推送 Telegram（evening 仍會寫檔）
 
@@ -42,6 +43,7 @@ import os
 import re
 import smtplib
 import sys
+import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -76,6 +78,9 @@ CODE_CHUNK = 3500              # 單一 <code> 區塊的原始文字上限
 BLOG_DIR = ROOT / 'web' / 'generated_marketing' / 'blog'
 MIN_ARTICLE_CHARS = 1000
 MAX_ARTICLE_CHARS = 1800          # 超過就請 LLM 精簡重寫一次
+MAX_SCRIPT_CHARS = 240            # 逐字稿超過就請 LLM 精簡重寫一次（目標 180~220 字）
+MAX_CARD_CHARS = 18               # 任一字卡超過就一併重寫（目標每張 ≤ 16 字）
+TELEGRAM_CAPTION_LIMIT = 1024     # sendVideo caption 上限
 
 MACRO_TABLE = 'daily_macro_reports'
 SIGNALS_TABLE = 'stock_monitor_signals'
@@ -254,6 +259,43 @@ def notify_failure(mode: str, err: Exception) -> None:
                    html.escape(str(err)[:500]), html.escape(run_url)])
 
 
+def build_video_caption(title: str, post: str) -> str:
+    """sendVideo 的 caption：標題＋社群貼文，截斷至 Telegram 上限內。"""
+    caption = '\n\n'.join(p.strip() for p in (title, post) if (p or '').strip())
+    if len(caption) > TELEGRAM_CAPTION_LIMIT:
+        caption = caption[:TELEGRAM_CAPTION_LIMIT - 1].rstrip() + '…'
+    return caption
+
+
+def send_telegram_video(path, caption: str) -> bool:
+    """以 Telegram sendVideo 送出影片檔；DRY_RUN 時只印出不送。"""
+    video_path = Path(path)
+    caption = (caption or '')[:TELEGRAM_CAPTION_LIMIT]
+    if env_flag('DRY_RUN'):
+        print(f'\n──── [DRY_RUN] Telegram 影片 {video_path} ────\n{caption}')
+        return True
+    token = (os.getenv('TELEGRAM_BOT_TOKEN') or '').strip()
+    chat_id = (os.getenv('TELEGRAM_CHAT_ID') or '').strip()
+    if not token or not chat_id:
+        logger.warning('⚠️ 未設定 TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID，略過影片推送')
+        return False
+    api = f'https://api.telegram.org/bot{token}/sendVideo'
+    try:
+        with video_path.open('rb') as fh:
+            r = requests.post(api, data={'chat_id': chat_id, 'caption': caption,
+                                         'supports_streaming': 'true'},
+                              files={'video': (video_path.name, fh, 'video/mp4')},
+                              timeout=180)
+    except (OSError, requests.RequestException) as e:
+        logger.warning(f'❌ Telegram 影片錯誤: {e}')
+        return False
+    if r.status_code != 200:
+        logger.warning(f'⚠️ Telegram 影片失敗 {r.status_code} {r.text[:200]}')
+        return False
+    logger.info('✅ Telegram 影片已推送')
+    return True
+
+
 # ── morning：45 秒短影音腳本 ─────────────────────────────────────
 MORNING_SYSTEM = f"""你是台灣財經短影音編劇，替「{SITE_NAME}」把晨間日報改寫成 45 秒直式短影音。
 規則：
@@ -267,6 +309,53 @@ MORNING_SYSTEM = f"""你是台灣財經短影音編劇，替「{SITE_NAME}」把
   "cards": ["字卡1","字卡2","字卡3","字卡4","字卡5"],
   "post": "社群貼文文案（含 3~5 個 hashtag 與訂閱連結 {CAPAFY_URL}）"}}
 每張字卡 ≤ 16 字。"""
+
+MORNING_REWRITE_SYSTEM = f"""你是台灣財經短影音編劇。使用者會給你一份短影音腳本 JSON，但它太長了。
+請精簡重寫並只回傳相同格式的 JSON（titles、script、cards、post）：
+- 保留所有事實與數字，不可杜撰、不可改動數字，不得推薦買賣特定個股。
+- script 精簡到 180~220 字（45 秒口播），純口播文字，不要舞台指示或表情符號。
+- cards 共五張，每張 ≤ 16 字。
+- titles 三個、post 保留 hashtag 與訂閱連結 {CAPAFY_URL}。"""
+
+
+def morning_length_issues(data: Dict) -> List[str]:
+    """逐字稿或字卡超標時回傳問題清單；沒超標回傳空清單。"""
+    issues = []
+    script = str(data.get('script') or '').strip()
+    if len(script) > MAX_SCRIPT_CHARS:
+        issues.append(f'逐字稿 {len(script)} 字，超過 {MAX_SCRIPT_CHARS} 字上限')
+    for i, card in enumerate(data.get('cards') or [], 1):
+        text = str(card).strip()
+        if len(text) > MAX_CARD_CHARS:
+            issues.append(f'字卡 {i} 有 {len(text)} 字，超過 {MAX_CARD_CHARS} 字上限')
+    return issues
+
+
+def ensure_morning_length(data: Dict) -> Dict:
+    """超標時請 LLM 依原 JSON 精簡重寫一次；仍超標就接受並 log warning。"""
+    issues = morning_length_issues(data)
+    if not issues:
+        return data
+    logger.warning('⚠️ 短影音腳本超標，請 LLM 精簡重寫：%s', '；'.join(issues))
+    try:
+        rewritten = call_llm(
+            MORNING_REWRITE_SYSTEM,
+            '以下腳本太長了（' + '；'.join(issues) + '），請精簡重寫：\n\n'
+            + json.dumps(data, ensure_ascii=False))
+    except Exception as e:
+        logger.warning('⚠️ 精簡重寫失敗，沿用原腳本：%s', e)
+        return data
+    if not str(rewritten.get('script') or '').strip() or not rewritten.get('cards'):
+        logger.warning('⚠️ 精簡重寫回覆不完整，沿用原腳本')
+        return data
+    # 重寫若漏了 titles / post，沿用原稿的，避免下游缺欄位
+    for key in ('titles', 'post'):
+        if not rewritten.get(key):
+            rewritten[key] = data.get(key)
+    remaining = morning_length_issues(rewritten)
+    if remaining:
+        logger.warning('⚠️ 精簡重寫後仍超標，接受現稿：%s', '；'.join(remaining))
+    return rewritten
 
 
 def build_morning_blocks(report_date: str, data: Dict) -> Tuple[List[str], List[str]]:
@@ -320,10 +409,34 @@ def run_morning() -> int:
     report_date = str(report.get('report_date'))
     logger.info(f'📰 取得日報 {report_date}（{report.get("session_type")}，{len(md)} 字）')
     data = call_llm(MORNING_SYSTEM, f'今日日報（{report_date}）：\n\n{md[:12000]}')
+    data = ensure_morning_length(data)
     first, second = build_morning_blocks(report_date, data)
     ok1 = send_telegram(first)
     ok2 = send_telegram(second)
-    return 0 if (ok1 and ok2) else 1
+    if not (ok1 and ok2):
+        return 1
+    if (os.getenv('SHORT_VIDEO') or '').strip() == '0':
+        logger.info('SHORT_VIDEO=0，略過短影音影片步驟')
+        return 0
+    # 文字已送出，接著產影片並以 sendVideo 送出；失敗要通知，不要吞掉錯誤
+    try:
+        from short_video import render_short_video
+        titles = [str(t).strip() for t in (data.get('titles') or []) if str(t).strip()]
+        title = titles[0] if titles else f'晨間短影音｜{report_date}'
+        cards = [str(c).strip() for c in (data.get('cards') or []) if str(c).strip()][:5]
+        script = str(data.get('script') or '').strip()
+        post = str(data.get('post') or '').strip()
+        if CAPAFY_URL not in post:
+            post = f'{post}\n\n👉 {CAPAFY_URL}'
+        out_path = Path(tempfile.gettempdir()) / f'short-video-{report_date}.mp4'
+        render_short_video(title, cards, script, report_date, out_path)
+        if not send_telegram_video(out_path, build_video_caption(title, post)):
+            raise RuntimeError('Telegram 影片推送失敗（詳見上方 log）')
+    except Exception as e:
+        logger.error(f'❌ 短影音影片步驟失敗（腳本文字已送出）：{e}')
+        notify_failure('morning-video', e)
+        return 1
+    return 0
 
 
 # ── evening：付費牆脫敏 + SEO/GEO 文章 ────────────────────────────
