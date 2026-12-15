@@ -31,8 +31,10 @@
   FORCE_RUN=1                                日報不是今天 / 文章已存在時仍照樣產出
   DRY_RUN=1                                  只印出內容，不推送 Telegram（evening 仍會寫檔）
 
-付費牆：最新交易日的 BUY 訊號，進場價、信心度、+15% 目標價、-5% 停損價在送進 LLM 之前就移除，
-產出後再掃描一次文章，萬一出現這些數字一律換成「🔒 會員限定」。repo 是公開的，文章會被 commit。
+付費牆：BUY 訊號的個股名單（名稱、代號）不送進 LLM，只給檔數；最新交易日 BUY 的點位、信心度、
++15% 目標價、-5% 停損價也先移除。產出後再掃描文章，萬一出現這些名稱或數字一律換成「🔒 會員限定」。
+repo 是公開的，文章會被 commit；公開點名 BUY 個股有投顧法疑慮。
+CAPAFY_URL 只接受 Agent 公開頁（/agent/<id>），個人對話連結會自動改回 AGENT_URL。
 """
 
 import argparse
@@ -60,7 +62,18 @@ logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
 logger = logging.getLogger('marketing')
 
 # ── 可調整常數 ───────────────────────────────────────────────────
-CAPAFY_URL = os.getenv('CAPAFY_URL') or 'https://capafy.com'   # 訂閱連結：改這裡即可
+AGENT_URL = 'https://capafy.ai/zh-hant/agent/3857512583'       # Agent 公開頁（訂閱連結）
+
+
+def _agent_url(raw: Optional[str]) -> str:
+    """只接受 Agent 公開頁；個人對話連結（/conversations?id=…）或其他網址一律改用 AGENT_URL。"""
+    u = (raw or '').strip()
+    if re.match(r'^https://capafy\.ai/(?:[a-z-]+/)?agent/\d+/?$', u):
+        return u
+    return AGENT_URL
+
+
+CAPAFY_URL = _agent_url(os.getenv('CAPAFY_URL'))
 SITE_NAME = '開明體系台股量化情報專家'
 SITE_URL = 'https://enlightened-system.vercel.app'              # 與 web/lib/site.ts 一致
 NOTIFY_EMAIL_TO = os.getenv('NOTIFY_EMAIL_TO') or 'obi184190+butler@gmail.com'
@@ -453,13 +466,15 @@ def redact_signals(signals: List[Dict], latest: Optional[str]) -> Tuple[List[Dic
     out, hidden = [], []
     for s in signals:
         row = dict(s)
-        is_locked = row.get('signal') == 'BUY' and str(row.get('data_date') or '')[:10] == latest
-        if is_locked:
+        is_latest_buy = row.get('signal') == 'BUY' and str(row.get('data_date') or '')[:10] == latest
+        if row.get('signal') == 'BUY':            # BUY 個股名單一律不公開（投顧法），只給檔數
+            row['name_locked'] = True
+        if is_latest_buy:
             for f in PAYWALL_FIELDS:
                 v = row.pop(f, None)
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     hidden.append(float(v))
-            row['paywall'] = f'進場價、信心度、目標價、停損價：{LOCK}'
+            row['paywall'] = f'個股名單、點位、信心度：{LOCK}'
         else:
             row.pop('target_price', None)
             row.pop('stop_loss', None)
@@ -490,6 +505,27 @@ def scrub_hidden_numbers(text: str, hidden: Sequence[float]) -> Tuple[str, int]:
     return text, count
 
 
+def scrub_locked_names(text: str, rows: Sequence[Dict]) -> Tuple[str, int]:
+    """BUY 個股名單不公開：文章若出現其代號或名稱，一律換成「🔒 會員限定」。
+    兩字名稱（如「統一」）容易是一般用詞，只在緊接代號時才換。"""
+    count = 0
+    for r in rows:
+        if not r.get('name_locked'):
+            continue
+        code, name = str(r.get('stock_code') or ''), str(r.get('stock_name') or '')
+        pats = []
+        if name and code:
+            pats.append(rf'{re.escape(name)}\s*[(（]\s*{re.escape(code)}\s*[)）]')
+        if code:
+            pats.append(rf'(?<![\d.]){re.escape(code)}(?![\d.])')
+        if len(name) >= 3:
+            pats.append(re.escape(name))
+        for pat in pats:
+            text, n = re.subn(pat, LOCK, text)
+            count += n
+    return text, count
+
+
 EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最佳化）內容編輯，替「{SITE_NAME}」撰寫盤後復盤文章。
 規則：
 - 繁體中文、台灣用語，正文約 1,200 字（不超過 1,500 字），使用 Markdown 的 ## / ### 小標、條列與「最多一個」表格，方便搜尋引擎與 AI 摘要擷取。
@@ -499,14 +535,19 @@ EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最�
 - RSI 判讀一律依數據中括號內的判讀（≥70 超買、≤30 超賣、其餘為中性），不可自行改判。
 - chip_rating 中文一律寫「籌碼評級」，不可寫成「芯片評級」或其他譯名。
 - 開頭第一段用 2~3 句直接回答「今天台股量化訊號重點是什麼」（GEO 友善的結論先行）。
-- 只能使用提供的數據，不可杜撰價位或數字。標示 paywall 的個股，進場價、信心度、目標價、停損價一律寫「{LOCK}」，
-  不可推測、不可用均線或其他數字反推；可以描述它的 RSI、MACD、量比與籌碼面。
+- 只能使用提供的數據，不可杜撰價位或數字。BUY 訊號只提供檔數：個股名稱、代號、點位、信心度都是會員限定，
+  只能寫「模型發出 BUY 訊號 N 檔（名單為{LOCK}）」，不可猜測或點名是哪些股票，也不可用其他數字反推。
+- 信心度是 MA20、MA50、RSI、MACD、量比、外資等指標的「加權分數」：加權分數 ≥ 50% 標示 BUY，未達 50% 標示 HOLD。
+  說明 BUY／HOLD 時只能這樣寫，不可寫成「需同時符合某些條件」「符合 BUY 條件」，也不可把 HOLD 寫成「持有」。
+  信心度一律寫成百分比（如 37%），照抄數據，不可寫成 0.37。
+- MACD 一律照數據寫中文（黃金交叉、死亡交叉、多頭、空頭），不可寫英文代碼。
 - 不得出現「保證」「必漲」「穩賺」，不構成投資建議；文末不用寫免責聲明（系統會自動附上）。
 - 只描述數據與模型訊號，禁止任何指示性語句：不可寫「建議」「進場機會」「應該買進／賣出」「逢低布局」
-  「採取防守策略」「需謹慎評估」等叫人採取行動的話；BUY 只能寫成「模型發出 BUY 訊號」。
+  「採取防守策略」「需謹慎評估」「低接」「進場價」等叫人採取行動的話；BUY 只能寫成「模型發出 BUY 訊號」。
+- 不可預測後市：不可寫「仍有調整壓力」「有望反彈」「可望回升」「短線恐再修正」等，只寫已發生的數據。
 - 禁止推測產業或資金偏好：不可寫「外資偏好某產業」「減碼科技股」「資金輪動到某族群」「顯示大戶布局／機構看好」，
   只能陳述個股自己的數字與籌碼評級。
-- 正文最後一段自然帶出訂閱誘因：完整點位與信心度在會員方案（{PLAN_TEXT}）。
+- 正文最後一段自然帶出訂閱誘因：BUY 個股名單、點位與信心度在會員方案（{PLAN_TEXT}）。
 - faq 三題要是一般投資人真的會搜尋的問題，回答 60~120 字、可獨立閱讀。
 只回傳 JSON：
 {{"title": "≤ 32 字、含「台股」與日期的標題",
@@ -523,7 +564,12 @@ REVISE_NOTE = (
 # 指示性（投資建議）語句：先請 LLM 改寫，仍殘留就機械替換成中性說法
 ADVICE_REPLACEMENTS = [
     (r'建議投資人', '可觀察'),
-    (r'(?:唯一|最佳|絕佳|難得的)?進場(?:機會|時機|點)', '模型 BUY 訊號'),
+    (r'進場價', '點位'),
+    (r'低接', '留意後續訊號'),
+    (r'(?:仍|恐|可能)?(?:有|面臨)(?:調整|修正|回檔|下修)壓力', '短線指標偏弱'),
+    (r'(?:有望|可望)(?:反彈|回升|上漲|走高|轉強)', '後續訊號待觀察'),
+    (r'符合\s*BUY\s*(?:條件|標準)', '加權分數達 BUY 門檻'),
+    (r'(?:唯一|最佳|絕佳|難得的)?進場(?:機會|時機|點(?!位))', '模型 BUY 訊號'),
     (r'(?:應該|應|宜|可以|值得)(?:買進|買入|加碼|布局)', '模型訊號偏多'),
     (r'(?:應該|應|宜|可以)(?:賣出|減碼|出場|停損)', '模型訊號偏弱'),
     (r'逢低(?:布局|買進|承接)', '留意後續訊號'),
@@ -618,7 +664,27 @@ def build_evening_notice(title: str, rel_path: str, stats: Dict, body_chars: int
 def rsi_zone(rsi) -> str:
     if rsi is None:
         return ''
-    return '超買' if rsi >= 70 else '超賣' if rsi <= 30 else '中性偏多' if rsi >= 50 else '中性偏弱'
+    return '超買區' if rsi >= 70 else '超賣區' if rsi <= 30 else '中性'
+
+
+MACD_LABELS = {'golden_cross': '黃金交叉', 'dead_cross': '死亡交叉', 'bullish': '多頭', 'bearish': '空頭',
+               '金叉': '黃金交叉', '死叉': '死亡交叉'}
+
+
+def macd_label(v) -> str:
+    """MACD 狀態轉中文；資料可能是 golden_cross、Golden Cross、Bullish 等寫法。"""
+    if not v:
+        return '—'
+    key = re.sub(r'[\s-]+', '_', str(v).strip()).lower()
+    return MACD_LABELS.get(key, MACD_LABELS.get(str(v).strip(), str(v)))
+
+
+def _pct(v) -> str:
+    """信心度 0~1 → 「37%」；已是 0~100 也照樣處理。"""
+    if v is None:
+        return '—'
+    f = float(v)
+    return f'{f * 100:.0f}%' if f <= 1 else f'{f:.0f}%'
 
 
 def _num(v) -> str:
@@ -646,10 +712,10 @@ def format_stock_line(r: Dict) -> str:
                   f"MA50 {_num(r.get('ma50'))} 元"]
     rsi = r.get('rsi')
     parts.append(f'RSI {_num(rsi)}（{rsi_zone(rsi)}）' if rsi is not None else 'RSI —')
-    parts += [f"MACD {r.get('macd_status') or '—'}", f"量比 {_num(r.get('vol_ratio'))}",
+    parts += [f"MACD {macd_label(r.get('macd_status'))}", f"量比 {_num(r.get('vol_ratio'))}",
               f"外資買賣超 {_lots(r.get('foreign_net_buy_lots'))}", f"籌碼評級 {r.get('chip_rating') or '—'}"]
     if not r.get('paywall'):
-        parts.append(f"信心度 {_num(r.get('confidence'))}")
+        parts.append(f"信心度 {_pct(r.get('confidence'))}")
     return '｜'.join(parts)
 
 
@@ -663,9 +729,11 @@ def foreign_totals(rows: List[Dict]) -> Dict[str, int]:
 
 def build_evening_input(latest: str, rows: List[Dict], stats: Dict, totals: Dict) -> str:
     lines = [f'交易日：{latest}', '', '【監控數據：每檔一行，已脫敏】']
-    lines += [f'- {format_stock_line(r)}' for r in rows]
+    lines += [f'- {format_stock_line(r)}' for r in rows if not r.get('name_locked')]
     lines += ['', '【系統已算好的統計：要提合計只能照抄】',
-              f"- 追蹤 {stats['total']} 檔，當日 BUY 訊號 {stats['buy']} 檔、其餘 {stats['total'] - stats['buy']} 檔",
+              f"- 追蹤 {stats['total']} 檔，當日 BUY 訊號 {stats['buy']} 檔（個股名單、點位、信心度為{LOCK}，上方不列出，"
+              f"不可點名或猜測）、其餘 {stats['total'] - stats['buy']} 檔",
+              '- 模型規則：信心度為各指標加權分數，≥ 50% 標示 BUY、未達 50% 標示 HOLD',
               f"- 外資買超 {totals['buy_count']} 檔，合計 +{totals['buy']:,} 張",
               f"- 外資賣超 {totals['sell_count']} 檔，合計 -{totals['sell']:,} 張",
               f"- 外資買賣超淨額 {totals['net']:+,} 張"]
@@ -799,6 +867,10 @@ def run_evening() -> int:
     body_chars = body_length(data)
     article = build_article(latest, data, stats)
     article, leaks = scrub_hidden_numbers(article, hidden)
+    article, name_leaks = scrub_locked_names(article, rows)
+    if name_leaks:
+        logger.warning(f'⚠️ 文章出現 {name_leaks} 處 BUY 個股名稱／代號，已替換為「{LOCK}」')
+    leaks += name_leaks
     if leaks:
         logger.warning(f'⚠️ 文章出現 {leaks} 處付費數字，已替換為「{LOCK}」')
     article, advice_fixed = neutralize_advice(article)

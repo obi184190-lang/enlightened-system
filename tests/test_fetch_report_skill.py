@@ -39,8 +39,7 @@ def test_unknown_symbol_explains_not_monitored(monkeypatch, capsys):
     rc = fr.main(['--mode', 'signals', '--symbol', '3368'])
     out = capsys.readouterr().out
     assert rc == 0
-    assert '查無 3368 的監控訊號' in out
-    assert '不在開明體系監控清單' in out
+    assert '查無「3368」' in out and '監控池尚未收錄' in out
     assert '2330' in out and '2317' in out
     assert '資料服務暫時無法取得' not in out
 

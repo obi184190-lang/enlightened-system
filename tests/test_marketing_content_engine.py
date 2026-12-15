@@ -114,8 +114,26 @@ def _real_rows():
 
 
 def test_rsi_zone():
-    assert mce.rsi_zone(62.79) == '中性偏多'
-    assert mce.rsi_zone(70) == '超買' and mce.rsi_zone(30) == '超賣' and mce.rsi_zone(43.79) == '中性偏弱'
+    assert mce.rsi_zone(62.79) == '中性'
+    assert mce.rsi_zone(70) == '超買區' and mce.rsi_zone(30) == '超賣區' and mce.rsi_zone(43.79) == '中性'
+
+
+def test_macd_label_chinese():
+    assert mce.macd_label('Bullish') == '多頭' and mce.macd_label('Dead Cross') == '死亡交叉'
+    assert mce.macd_label('golden_cross') == '黃金交叉' and mce.macd_label('金叉') == '黃金交叉'
+    assert mce.macd_label(None) == '—'
+
+
+def test_agent_url_rejects_conversation_link():
+    assert mce._agent_url('https://capafy.ai/conversations?id=1&agentDetailPanel=3857512583') == mce.AGENT_URL
+    assert mce._agent_url(None) == mce.AGENT_URL
+    assert mce._agent_url('https://capafy.ai/zh-hant/agent/3857512583') == 'https://capafy.ai/zh-hant/agent/3857512583'
+
+
+def test_buy_names_scrubbed():
+    rows = _real_rows()
+    text, n = mce.scrub_locked_names('今日中華電(2412)與 2412 發出訊號，統一發票', rows)
+    assert '中華電' not in text and '2412' not in text and n == 2
 
 
 def test_foreign_totals_precomputed():
@@ -127,11 +145,12 @@ def test_evening_input_is_one_line_per_stock_and_locked():
     rows = _real_rows()
     text = mce.build_evening_input('2026-12-11', rows, {'total': 6, 'buy': 1}, mce.foreign_totals(rows))
     lines = [l for l in text.splitlines() if l.startswith('- ') and '(' in l]
-    assert len(lines) == 6
-    cht = next(l for l in lines if '中華電' in l)
-    assert '130.5' not in cht and '0.55' not in cht and mce.LOCK in cht and 'MA20' not in cht
+    assert len(lines) == 5                       # BUY 個股不列名，只給檔數
+    assert '中華電' not in text and '2412' not in text and '130.5' not in text
+    assert 'BUY 訊號 1 檔' in text and mce.LOCK in text and '≥ 50%' in text
     umc = next(l for l in lines if '聯電' in l)
-    assert '收盤價 83.4 元' in umc and 'RSI 37.28（中性偏弱）' in umc and '+12,512 張' in umc
+    assert '收盤價 83.4 元' in umc and 'RSI 37.28（中性）' in umc and '+12,512 張' in umc
+    assert 'MACD 多頭' in umc and '信心度' in umc and '%' in umc
     assert '籌碼評級 極度強勢' in umc
     assert '淨額 +4,341 張' in text
 
