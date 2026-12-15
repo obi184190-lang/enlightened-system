@@ -268,6 +268,35 @@ def freshness_note(data_day, now: datetime, label: str, last_update=None) -> str
             f'可能是連續假期或系統尚未更新，請提醒使用者資料可能過時。')
 
 
+MACD_LABELS = {
+    'golden_cross': '黃金交叉',
+    'dead_cross': '死亡交叉',
+    'bullish': '多頭',
+    'bearish': '空頭',
+}
+
+
+def _macd_label(v) -> str:
+    if v is None or v == '':
+        return '—'
+    return MACD_LABELS.get(str(v), str(v))
+
+
+def _rsi_label(v) -> str:
+    """RSI 標準判讀：≥70 超買、≤30 超賣，其餘只寫數值。"""
+    if v is None:
+        return '—'
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if x >= 70:
+        return f'{x:.1f}（超買區）'
+    if x <= 30:
+        return f'{x:.1f}（超賣區）'
+    return f'{x:.1f}'
+
+
 def render_signals(rows: list) -> str:
     out = []
     for r in rows:
@@ -276,7 +305,7 @@ def render_signals(rows: list) -> str:
         out.append(f"- 訊號：{_fmt(r.get('signal'))}　信心度：{_fmt(conf, '.1%')}")
         out.append(f"- 價格：{_fmt(r.get('price'), '.2f')}　MA20：{_fmt(r.get('ma20'), '.2f')}"
                    f"　MA50：{_fmt(r.get('ma50'), '.2f')}")
-        out.append(f"- RSI：{_fmt(r.get('rsi'), '.1f')}　MACD：{_fmt(r.get('macd_status'))}"
+        out.append(f"- RSI：{_rsi_label(r.get('rsi'))}　MACD：{_macd_label(r.get('macd_status'))}"
                    f"　量比：{_fmt(r.get('vol_ratio'), '.2f')}")
         fnb = r.get('foreign_net_buy')
         out.append(f"- 外資買賣超：{_fmt(fnb, '+,') + ' 張' if fnb is not None else '—'}"
