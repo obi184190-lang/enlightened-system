@@ -1,5 +1,6 @@
 // 全站常數：改訂閱連結或方案文字只需改這裡（或設定環境變數）
-export const CAPAFY_URL = process.env.NEXT_PUBLIC_CAPAFY_URL || 'https://capafy.com';
+export const CAPAFY_URL =
+  process.env.NEXT_PUBLIC_CAPAFY_URL || 'https://capafy.ai/zh-hant/agent/3857512583';
 
 // 正式網址（sitemap、robots、canonical、JSON-LD 都用這個）。
 // 刻意寫死、不讀環境變數：Vercel 的專案專屬網址（*-projects.vercel.app）若被設成 SITE_URL，
