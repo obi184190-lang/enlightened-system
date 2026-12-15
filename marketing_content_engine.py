@@ -495,10 +495,15 @@ def _number_variants(v: float) -> List[str]:
                   key=len, reverse=True)
 
 
+BUY_THRESHOLD_FORMS = {'50%', '50.0%', '50.00%'}   # 公開的 BUY 門檻，不是付費數字
+
+
 def scrub_hidden_numbers(text: str, hidden: Sequence[float]) -> Tuple[str, int]:
     count = 0
     for v in hidden:
         for form in _number_variants(v):
+            if form in BUY_THRESHOLD_FORMS:          # 信心度剛好 0.5 時，不可把「≥ 50%」門檻說明蓋掉
+                continue
             pattern = rf'(?<![\d.,]){re.escape(form)}(?![\d%]|\.\d)'
             text, n = re.subn(pattern, LOCK, text)
             count += n

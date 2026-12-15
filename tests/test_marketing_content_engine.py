@@ -433,3 +433,8 @@ def test_notify_missing_credentials_fails(tmp_path, monkeypatch):
     monkeypatch.delenv('GMAIL_APP_PASSWORD', raising=False)
     monkeypatch.setattr(mce, 'send_telegram', lambda blocks: True)
     assert mce.main(['--mode', 'notify']) == 1
+
+
+def test_threshold_50_percent_not_scrubbed():
+    text, n = mce.scrub_hidden_numbers('加權分數 ≥ 50% 標示 BUY；信心度 72%', [0.5, 0.72])
+    assert '≥ 50%' in text and '72%' not in text and n == 1
