@@ -20,7 +20,7 @@ jobs:
       
       - name: Install dependencies
         run: |
-          pip install yfinance supabase requests
+          pip install yfinance supabase requests pyyaml
       
       - name: Run AI performance analysis
         env:
