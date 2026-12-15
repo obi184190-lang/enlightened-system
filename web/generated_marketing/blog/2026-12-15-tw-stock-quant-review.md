@@ -14,7 +14,7 @@ keywords:
 author: "開明體系台股量化情報專家"
 buy_signals: 7
 tracked_stocks: 52
-cta_url: "https://capafy.ai/conversations?id=2130225279410139136&agentDetailPanel=3857512583"
+cta_url: "https://capafy.ai/zh-hant/agent/3857512583"
 ---
 
 ## 12月15日台股量化重點

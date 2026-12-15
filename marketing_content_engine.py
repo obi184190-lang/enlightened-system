@@ -60,7 +60,7 @@ logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
 logger = logging.getLogger('marketing')
 
 # ── 可調整常數 ───────────────────────────────────────────────────
-CAPAFY_URL = os.getenv('CAPAFY_URL') or 'https://capafy.com'   # 訂閱連結：改這裡即可
+CAPAFY_URL = os.getenv('CAPAFY_URL') or 'https://capafy.ai/zh-hant/agent/3857512583'   # 訂閱連結：改這裡即可
 SITE_NAME = '開明體系台股量化情報專家'
 SITE_URL = 'https://enlightened-system.vercel.app'              # 與 web/lib/site.ts 一致
 NOTIFY_EMAIL_TO = os.getenv('NOTIFY_EMAIL_TO') or 'obi184190+butler@gmail.com'
