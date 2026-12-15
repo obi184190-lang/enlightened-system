@@ -329,8 +329,9 @@ def main(argv=None) -> int:
     if args.mode == 'macro':
         rows = fetch_macro(args.session)
         if not rows:
-            print('查無日報資料。')
-            return 1
+            print('查無日報資料。可能是當日日報尚未產出（平日約 06:15 更新），'
+                  '或資料表尚無紀錄；請稍後再試，或先詢問監控股票訊號。')
+            return 0
         r = rows[0]
         if args.json:
             print(json.dumps(r, ensure_ascii=False, indent=2))
@@ -346,8 +347,9 @@ def main(argv=None) -> int:
             # 不在監控池：不報錯，列出可查詢的股票引導使用者
             print(render_not_found(args.symbol, fetch_watchlist()))
             return 0
-        print('查無監控訊號資料：監控池目前沒有資料，可能是系統尚未完成首次更新。')
-        return 1
+        print('查無監控訊號資料。可能是當日監控尚未執行（平日 09:07／12:02／16:00 更新），'
+              '或資料表尚無紀錄；請稍後再試。')
+        return 0
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0

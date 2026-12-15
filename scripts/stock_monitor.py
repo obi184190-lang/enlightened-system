@@ -85,21 +85,26 @@ def read_stock_list():
     return default_stocks
 
 
+def _ticker_candidates(stock_code: str):
+    """yfinance 代號候選：上市 .TW 優先，上櫃 .TWO 備援（如 6446 藥華藥、7769 鴻勁）。"""
+    return (f"{stock_code}.TW", f"{stock_code}.TWO")
+
+
 def get_stock_name(stock_code: str) -> str:
     """獲取股票名稱"""
     if stock_code in STOCK_NAMES and STOCK_NAMES[stock_code] != stock_code:
         return STOCK_NAMES[stock_code]
 
-    try:
-        ticker = yf.Ticker(f"{stock_code}.TW")
-        info = ticker.info
-        name = info.get('longName', '') or info.get('shortName', '') or stock_code
-        if name and name != stock_code:
-            name = name.replace(' Co Ltd', '').replace(' Corp', '').replace(' Inc', '').strip()
-            STOCK_NAMES[stock_code] = name
-            return name
-    except Exception as e:
-        print(f"⚠️ 無法抓取 {stock_code} 的名稱: {e}")
+    for symbol in _ticker_candidates(stock_code):
+        try:
+            info = yf.Ticker(symbol).info
+            name = info.get('longName', '') or info.get('shortName', '') or ''
+            if name and name != stock_code:
+                name = name.replace(' Co Ltd', '').replace(' Corp', '').replace(' Inc', '').strip()
+                STOCK_NAMES[stock_code] = name
+                return name
+        except Exception as e:
+            print(f"⚠️ 無法抓取 {symbol} 的名稱: {e}")
 
     return stock_code
 
@@ -107,12 +112,17 @@ def get_stock_name(stock_code: str) -> str:
 def fetch_stock_data(stock_code: str) -> Optional[Dict]:
     """獲取股票技術數據"""
     try:
-        ticker = yf.Ticker(f"{stock_code}.TW")
-        # 6 個月資料：確保 MA50、MACD、Wilder RSI 都有足夠暖機期
-        hist = ticker.history(period="6mo")
-        hist = hist.dropna()
+        # 上市 .TW 抓不到（上櫃股）時改試 .TWO
+        hist = None
+        for symbol in _ticker_candidates(stock_code):
+            # 6 個月資料：確保 MA50、MACD、Wilder RSI 都有足夠暖機期
+            h = yf.Ticker(symbol).history(period="6mo").dropna()
+            if not h.empty and len(h) >= 60:
+                hist = h
+                break
+            print(f"⚠️ {symbol}: 數據不足，改試下一個後綴")
 
-        if hist.empty or len(hist) < 60:
+        if hist is None:
             print(f"⚠️ {stock_code}: 數據不足")
             return None
 
@@ -296,6 +306,46 @@ def format_message_phase4(stock_code: str, stock_name: str, price: float,
     return message
 
 
+def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
+                           version: str = '') -> str:
+    """Telegram 摘要（瘦身版）：總覽 + BUY 清單 + 信心度前 10 名。
+
+    核心清單擴大到 52 支後逐支貼完整技術面會爆長；完整數據寫入 Supabase，
+    使用者在 Capafy 查單支即可。results 每筆需含 code/name/signal/confidence/price。
+    """
+    ranked = sorted(results, key=lambda r: r.get('confidence', 0), reverse=True)
+    buys = [r for r in ranked if r.get('signal') == 'BUY']
+
+    lines = ['📊 股票監控摘要']
+    if time_str:
+        lines.append(f'時間: {time_str} (台灣時間)')
+    if version:
+        lines.append(f'版本: {version}')
+    lines.append('')
+    lines.append(f'分析 {len(results)}/{total} 支｜BUY 訊號 {len(buys)} 支')
+    lines.append('')
+
+    lines.append(f'🟢 BUY 訊號（{len(buys)} 支，依信心度排序）')
+    if buys:
+        for r in buys:
+            lines.append(f"• {r['code']} {r['name']}　信心度 {r['confidence']:.1%}　價格 {r['price']:.2f}")
+    else:
+        lines.append('• 無')
+    lines.append('')
+
+    lines.append('🏆 信心度前 10 名')
+    for i, r in enumerate(ranked[:10], 1):
+        lines.append(f"{i}. {r['code']} {r['name']}　{r['signal']}　信心度 {r['confidence']:.1%}　價格 {r['price']:.2f}")
+    lines.append('')
+    lines.append('完整技術面（MA/RSI/MACD/籌碼）已寫入資料庫，可在 Capafy 查詢單支股票。')
+
+    message = '\n'.join(lines)
+    # Telegram 單則上限 4096 字；BUY 很多時截斷並註明（完整清單在 Supabase）
+    if len(message) > 3900:
+        message = message[:3850].rsplit('\n', 1)[0] + '\n…（訊息過長已截斷，完整數據請查 Capafy）'
+    return message
+
+
 def main():
     """主函數"""
     global PHASE_5_2_3_ENABLED
@@ -315,14 +365,6 @@ def main():
     print(f"\n監控股票: {', '.join(stock_codes)}")
     print("=" * 60)
 
-    # 初始化 Telegram 訊息
-    telegram_message = "📊 股票監控摘要\n"
-    telegram_message += f"時間: {get_taiwan_time()} (台灣時間)\n"
-
-    if PHASE_5_2_3_ENABLED:
-        telegram_message += "版本: Phase 5.2.3 🆕\n\n"
-    else:
-        telegram_message += "版本: Phase 4\n\n"
 
     # Phase 5.2.3: 獲取市場數據
     market_data = None
@@ -375,18 +417,11 @@ def main():
             confidence, logic_parts = calculator.calculate_confidence(
                 stock_code, stock_data, bdi_for_stock, foreign_data
             )
-            message = calculator.format_telegram_message(
-                stock_code, stock_name, price, confidence, logic_parts,
-                bdi_for_stock, foreign_data
-            )
             signal_type, _, _ = calculator.get_signal_level(confidence)
 
         else:
             confidence, logic_parts = calculate_confidence_phase4(stock_data)
-            message = format_message_phase4(stock_code, stock_name, price, confidence, logic_parts)
             signal_type = 'BUY' if confidence >= 0.50 else 'HOLD'
-
-        telegram_message += message + "\n"
 
         # 儲存到 Supabase
         db_data = {
@@ -435,7 +470,8 @@ def main():
             'code': stock_code,
             'name': stock_name,
             'signal': signal_type,
-            'confidence': confidence
+            'confidence': confidence,
+            'price': price
         })
 
         print(f"✅ {stock_code} {stock_name}: {signal_type} ({confidence:.1%})")
@@ -443,7 +479,9 @@ def main():
     # 發送 Telegram 通知
     print("\n" + "=" * 60)
     print("📱 發送 Telegram 通知...")
-    send_telegram_notification(telegram_message)
+    version = 'Phase 5.2.3 🆕' if PHASE_5_2_3_ENABLED else 'Phase 4'
+    send_telegram_notification(build_telegram_summary(
+        results, len(stock_codes), get_taiwan_time(), version))
 
     # 各檔最新數據 upsert 到 Supabase（以 stock_code 為衝突鍵）
     if signal_rows:

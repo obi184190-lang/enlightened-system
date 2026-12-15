@@ -53,8 +53,13 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        # 行銷工廠只需要 requests，不必安裝整套 requirements.txt
-        run: pip install 'requests>=2.31.0'
+        # 行銷工廠只需要 requests；晨間短影音影片另需 pillow 與 edge-tts
+        # （不必安裝整套 requirements.txt；ffmpeg 用 runner 內建）
+        run: pip install 'requests>=2.31.0' pillow edge-tts
+
+      - name: Install CJK fonts and ffmpeg (morning short video)
+        if: steps.mode.outputs.mode == 'morning'
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk ffmpeg
 
       - name: Run marketing content engine
         env:
