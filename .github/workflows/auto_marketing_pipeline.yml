@@ -76,6 +76,17 @@ jobs:
           EVENING_SUMMARY_PATH: ${{ runner.temp }}/evening_summary.json
         run: python marketing_content_engine.py --mode ${{ steps.mode.outputs.mode }}
 
+      - name: Upload short video artifact (morning)
+        if: steps.mode.outputs.mode == 'morning'
+        uses: actions/upload-artifact@v4
+        with:
+          name: short-video-${{ github.run_id }}
+          path: |
+            output/short-video-*.mp4
+            output/short_video_caption.txt
+          retention-days: 7
+          if-no-files-found: warn
+
       - name: Commit & push generated content
         id: push
         if: always()
