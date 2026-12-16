@@ -28,6 +28,7 @@
   NOTIFY_EMAIL_TO                            選填，收件人，預設 obi184190+butler@gmail.com
   MORNING_WAIT_MINUTES                       選填，晨間等待當日日報的分鐘數，預設 15
   SHORT_VIDEO=0                              停用晨間短影音影片步驟（只送腳本文字）
+  SHORT_VIDEO_ARTIFACT_DIR                   選填，晨間影片＋caption 另存目錄（供 workflow 上傳 artifact），預設 output
   FORCE_RUN=1                                日報不是今天 / 文章已存在時仍照樣產出
   DRY_RUN=1                                  只印出內容，不推送 Telegram（evening 仍會寫檔）
 
@@ -428,8 +429,16 @@ def run_morning() -> int:
         post = str(data.get('post') or '').strip()
         if CAPAFY_URL not in post:
             post = f'{post}\n\n👉 {CAPAFY_URL}'
-        out_path = Path(tempfile.gettempdir()) / f'short-video-{report_date}.mp4'
+        # 另存一份到固定路徑，供 workflow 上傳 artifact（Muse 取回備 Instagram 草稿）
+        artifact_dir = Path(os.getenv('SHORT_VIDEO_ARTIFACT_DIR') or 'output')
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        out_path = artifact_dir / f'short-video-{report_date}.mp4'
         render_short_video(title, cards, script, report_date, out_path)
+        caption_path = artifact_dir / 'short_video_caption.txt'
+        caption_path.write_text(
+            '\n\n'.join(part.strip() for part in (title, post) if part.strip()) + '\n',
+            encoding='utf-8')
+        logger.info(f'💾 短影音 artifact 已另存：{out_path}、{caption_path}')
         if not send_telegram_video(out_path, build_video_caption(title, post)):
             raise RuntimeError('Telegram 影片推送失敗（詳見上方 log）')
     except Exception as e:
