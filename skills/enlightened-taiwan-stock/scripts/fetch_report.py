@@ -88,7 +88,13 @@ def fetch_macro(session: str = None) -> list:
               'order': 'report_date.desc', 'limit': '1'}
     if session:
         params['session_type'] = f'eq.{session}'
-    return query('daily_macro_reports', params)
+    rows = query('daily_macro_reports', params)
+    for row in rows:
+        # 晨間日報在開盤前產出，觀察項目是「今日」；校正生成端的「明日」誤寫。
+        if row.get('session_type') == 'morning' and row.get('full_markdown'):
+            row['full_markdown'] = row['full_markdown'].replace(
+                '明日重點觀察', '今日重點觀察')
+    return rows
 
 
 def fetch_signals(symbol: str = None) -> list:

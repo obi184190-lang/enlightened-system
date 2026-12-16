@@ -414,3 +414,13 @@ def test_notify_missing_credentials_fails(tmp_path, monkeypatch):
     monkeypatch.delenv('GMAIL_APP_PASSWORD', raising=False)
     monkeypatch.setattr(mce, 'send_telegram', lambda blocks: True)
     assert mce.main(['--mode', 'notify']) == 1
+
+
+def test_normalize_macro_markdown_today_wording():
+    text = '明日重點觀察項目：一、台積電；二、加權指數。明日波段觀察清單另見盤後報告。'
+    out = mce.normalize_macro_markdown(text)
+    assert '今日重點觀察項目' in out
+    assert '明日重點觀察' not in out
+    # 盤後波段的正確用詞不被誤改
+    assert '明日波段觀察清單' in out
+    assert mce.normalize_macro_markdown('') == ''

@@ -127,6 +127,10 @@ def publish_macro_report(full_markdown: str, session_type: str = 'morning',
     if not full_markdown or not full_markdown.strip():
         logger.warning('⚠️ 報告內容為空，略過 Supabase 寫入')
         return False
+    if session_type == 'morning':
+        # 晨間日報在開盤前產出，觀察項目是「今日」；校正生成端的「明日」誤寫。
+        # 盤後波段（postmarket_swing）的「明日波段觀察清單」是正確用詞，不動。
+        full_markdown = full_markdown.replace('明日重點觀察', '今日重點觀察')
 
     row = {
         'report_date': _iso_date(report_date) or datetime.now(TW_TZ).strftime('%Y-%m-%d'),

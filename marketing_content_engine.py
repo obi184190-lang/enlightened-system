@@ -115,6 +115,18 @@ def supabase_get(table: str, params: Dict[str, str]) -> List[Dict]:
     return resp.json()
 
 
+def normalize_macro_markdown(text: str) -> str:
+    """晨間日報用詞校正：日報在開盤前產出，觀察項目是「今日」而非「明日」。
+
+    日報由外部排程生成，偶爾會寫成「明日重點觀察項目」；在讀取端統一校正，
+    避免錯誤用詞進到短影音腳本與盤後文章。盤後波段的「明日波段觀察清單」
+    是正確用詞，不在此列（本函式只套用於晨間日報）。
+    """
+    if not text:
+        return text
+    return text.replace('明日重點觀察', '今日重點觀察')
+
+
 def fetch_latest_macro() -> Optional[Dict]:
     """最新一份晨間《國際台股聯動日報》；沒有 morning 時退回最新一份非盤後波段的日報。"""
     base = {'select': 'report_date,session_type,full_markdown,created_at',
@@ -122,7 +134,12 @@ def fetch_latest_macro() -> Optional[Dict]:
     rows = supabase_get(MACRO_TABLE, {**base, 'session_type': 'eq.morning'})
     if not rows:
         rows = supabase_get(MACRO_TABLE, {**base, 'session_type': 'neq.postmarket_swing'})
-    return rows[0] if rows else None
+    if not rows:
+        return None
+    row = rows[0]
+    if row.get('full_markdown'):
+        row = {**row, 'full_markdown': normalize_macro_markdown(row['full_markdown'])}
+    return row
 
 
 def fetch_signals() -> List[Dict]:
