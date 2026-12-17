@@ -43,6 +43,18 @@ TW_TZ = timezone(timedelta(hours=8))
 # 股票名稱快取
 STOCK_NAMES = {}
 
+# 本輪抓取失敗紀錄：code -> 'rate_limited' / 'insufficient' / 'error'
+# 每輪 main() 開始時清空，只依該輪實際結果彙整覆蓋狀況，不沿用上一輪。
+FETCH_FAILURES = {}
+
+_RATE_LIMIT_MARKERS = ('429', 'too many requests', 'rate limit', 'rate-limit',
+                       'ratelimit', '限流')
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    text = f'{type(exc).__name__}: {exc}'.lower()
+    return any(marker in text for marker in _RATE_LIMIT_MARKERS)
+
 
 def get_taiwan_time():
     """獲取台灣時間字串"""
@@ -124,6 +136,7 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
 
         if hist is None:
             print(f"⚠️ {stock_code}: 數據不足")
+            FETCH_FAILURES[stock_code] = 'insufficient'
             return None
 
         latest = hist.iloc[-1]
@@ -187,6 +200,8 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
 
     except Exception as e:
         print(f"❌ {stock_code} 數據抓取失敗: {e}")
+        FETCH_FAILURES[stock_code] = (
+            'rate_limited' if _is_rate_limit_error(e) else 'error')
         return None
 
 
@@ -307,11 +322,15 @@ def format_message_phase4(stock_code: str, stock_name: str, price: float,
 
 
 def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
-                           version: str = '') -> str:
-    """Telegram 摘要（瘦身版）：總覽 + BUY 清單 + 信心度前 10 名。
+                           version: str = '', missing_codes: List[str] = None,
+                           rate_limit_detected: bool = None) -> str:
+    """Telegram 摘要（瘦身版）：總覽 + 覆蓋狀況 + BUY 清單 + 信心度前 10 名。
 
     核心清單擴大到 52 支後逐支貼完整技術面會爆長；完整數據寫入 Supabase，
     使用者在 Capafy 查單支即可。results 每筆需含 code/name/signal/confidence/price。
+    覆蓋狀況依該輪實際結果呈現：成功支數、缺漏代號與 Yahoo 限流狀態
+    （rate_limit_detected=True 已偵測到、False 未偵測到、None 無法確認寫未知），
+    成功數不足 total 時主動醒目標示缺漏，不把部分成功寫成完整覆蓋。
     """
     ranked = sorted(results, key=lambda r: r.get('confidence', 0), reverse=True)
     buys = [r for r in ranked if r.get('signal') == 'BUY']
@@ -323,6 +342,21 @@ def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
         lines.append(f'版本: {version}')
     lines.append('')
     lines.append(f'分析 {len(results)}/{total} 支｜BUY 訊號 {len(buys)} 支')
+    missing = list(missing_codes or [])
+    if missing:
+        lines.append(f'⚠️ 覆蓋缺漏：成功 {len(results)}/{total} 支，'
+                     f'缺漏 {len(missing)} 支：{", ".join(missing)}')
+    elif len(results) < total:
+        lines.append(f'⚠️ 覆蓋缺漏：成功 {len(results)}/{total} 支，'
+                     f'缺漏 {total - len(results)} 支（代號未記錄）')
+    else:
+        lines.append(f'✅ 覆蓋完整：成功 {len(results)}/{total} 支，無缺漏')
+    if rate_limit_detected is True:
+        lines.append('⚠️ Yahoo 限流：已偵測到（429／Too Many Requests）')
+    elif rate_limit_detected is False:
+        lines.append('Yahoo 限流：未偵測到')
+    else:
+        lines.append('Yahoo 限流：未知（無法確認）')
     lines.append('')
 
     lines.append(f'🟢 BUY 訊號（{len(buys)} 支，依信心度排序）')
@@ -394,7 +428,9 @@ def main():
     print("=" * 60)
 
     # 處理每支股票
+    FETCH_FAILURES.clear()  # 覆蓋狀況只依本輪實際結果，不沿用上一輪
     results = []
+    missing_codes = []
     signal_rows = []  # 寫入 Supabase stock_monitor_signals 的最新數據
 
     for stock_code in stock_codes:
@@ -405,6 +441,7 @@ def main():
 
         if not stock_data:
             print(f"❌ {stock_code} 跳過（數據不足）")
+            missing_codes.append(stock_code)
             continue
 
         price = stock_data['price']
@@ -480,8 +517,17 @@ def main():
     print("\n" + "=" * 60)
     print("📱 發送 Telegram 通知...")
     version = 'Phase 5.2.3 🆕' if PHASE_5_2_3_ENABLED else 'Phase 4'
+    # 限流只依實際偵測標示：有 429 證據才說已偵測到；有缺漏但無證據寫未知；
+    # 全數成功才說未偵測到。
+    if any(reason == 'rate_limited' for reason in FETCH_FAILURES.values()):
+        rate_limit_detected = True
+    elif missing_codes:
+        rate_limit_detected = None
+    else:
+        rate_limit_detected = False
     send_telegram_notification(build_telegram_summary(
-        results, len(stock_codes), get_taiwan_time(), version))
+        results, len(stock_codes), get_taiwan_time(), version,
+        missing_codes=missing_codes, rate_limit_detected=rate_limit_detected))
 
     # 各檔最新數據 upsert 到 Supabase（以 stock_code 為衝突鍵）
     if signal_rows:
@@ -494,6 +540,9 @@ def main():
     print("📊 執行摘要")
     print("=" * 60)
     print(f"分析股票: {len(results)}/{len(stock_codes)}")
+    if missing_codes:
+        print(f"⚠️ 缺漏 {len(missing_codes)} 支: {', '.join(missing_codes)}")
+    print(f"Yahoo 限流: {'已偵測到' if rate_limit_detected is True else '未知（無法確認）' if rate_limit_detected is None else '未偵測到'}")
 
     buy_signals = [r for r in results if r['signal'] == 'BUY']
     if buy_signals:
