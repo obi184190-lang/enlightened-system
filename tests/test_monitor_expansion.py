@@ -91,3 +91,44 @@ def test_swing_rows_confidence_clamped():
         [_hit('1111', 150), _hit('2222', -20)], set(), '2026-12-14')
     assert rows[0]['confidence'] == 1.0
     assert rows[1]['confidence'] == 0.0
+
+
+def _results(n, buys=2):
+    return [{
+        'code': f'{1000 + i}', 'name': f'股票{i}',
+        'signal': 'BUY' if i < buys else 'HOLD',
+        'confidence': 0.9 - i * 0.01, 'price': 100.0 + i,
+    } for i in range(n)]
+
+
+def test_telegram_summary_partial_coverage_flags_missing_codes():
+    msg = monitor.build_telegram_summary(
+        _results(49), 52, '2026-12-17 12:02:00', 'Phase 5.2.3',
+        missing_codes=['2330', '2454', '6446'], rate_limit_detected=None)
+    assert '分析 49/52 支' in msg
+    assert '⚠️ 覆蓋缺漏：成功 49/52 支，缺漏 3 支：2330, 2454, 6446' in msg
+    assert 'Yahoo 限流：未知（無法確認）' in msg
+    assert '覆蓋完整' not in msg
+    # 既有總覽、BUY 清單與信心度前 10 名仍保留
+    assert 'BUY 訊號 2 支' in msg and '信心度前 10 名' in msg
+
+
+def test_telegram_summary_full_coverage_no_missing():
+    msg = monitor.build_telegram_summary(
+        _results(52), 52, missing_codes=[], rate_limit_detected=False)
+    assert '✅ 覆蓋完整：成功 52/52 支，無缺漏' in msg
+    assert 'Yahoo 限流：未偵測到' in msg
+
+
+def test_telegram_summary_rate_limit_detected():
+    msg = monitor.build_telegram_summary(
+        _results(50), 52, missing_codes=['2317', '2412'],
+        rate_limit_detected=True)
+    assert '⚠️ Yahoo 限流：已偵測到' in msg
+    assert '缺漏 2 支：2317, 2412' in msg
+
+
+def test_rate_limit_error_detection():
+    assert monitor._is_rate_limit_error(Exception('429 Too Many Requests'))
+    assert monitor._is_rate_limit_error(Exception('Rate limit exceeded'))
+    assert not monitor._is_rate_limit_error(Exception('No data found'))
