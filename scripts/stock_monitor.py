@@ -323,7 +323,7 @@ def format_message_phase4(stock_code: str, stock_name: str, price: float,
 
 def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
                            version: str = '', missing_codes: List[str] = None,
-                           rate_limit_detected: bool = None) -> str:
+                           rate_limit_detected: bool = None, foreign_data_date: str = '') -> str:
     """Telegram 摘要（瘦身版）：總覽 + 覆蓋狀況 + BUY 清單 + 信心度前 10 名。
 
     核心清單擴大到 52 支後逐支貼完整技術面會爆長；完整數據寫入 Supabase，
@@ -342,6 +342,8 @@ def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
         lines.append(f'版本: {version}')
     lines.append('')
     lines.append(f'分析 {len(results)}/{total} 支｜BUY 訊號 {len(buys)} 支')
+    if foreign_data_date:
+        lines.append(f'外資資料日期：{foreign_data_date}')
     missing = list(missing_codes or [])
     if missing:
         lines.append(f'⚠️ 覆蓋缺漏：成功 {len(results)}/{total} 支，'
@@ -498,6 +500,7 @@ def main():
             'foreign_net_buy': foreign_for_row['foreign_net'] if foreign_for_row else None,
             'chip_rating': foreign_for_row['strength'] if foreign_for_row else None,
             'data_date': stock_data['data_date'],
+            'foreign_data_date': (foreign_for_row.get('foreign_data_date') or foreign_for_row.get('data_date')) if foreign_for_row else None,
             'target_price': round(price * 1.15, 2) if signal_type == 'BUY' else None,
             'stop_loss': round(price * 0.95, 2) if signal_type == 'BUY' else None,
             'updated_at': datetime.now(TW_TZ).isoformat(),
@@ -527,7 +530,9 @@ def main():
         rate_limit_detected = False
     send_telegram_notification(build_telegram_summary(
         results, len(stock_codes), get_taiwan_time(), version,
-        missing_codes=missing_codes, rate_limit_detected=rate_limit_detected))
+        missing_codes=missing_codes, rate_limit_detected=rate_limit_detected,
+        foreign_data_date=next((str(r['foreign_data_date']) for r in signal_rows
+                                if r.get('foreign_data_date')), '')))
 
     # 各檔最新數據 upsert 到 Supabase（以 stock_code 為衝突鍵）
     if signal_rows:

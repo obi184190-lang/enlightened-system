@@ -166,6 +166,7 @@ class ForeignInvestmentFetcher:
                 'foreign_holding_pct': None,  # T86 不含持股比例
                 'strength': ForeignInvestmentFetcher._get_chip_strength(foreign_net),
                 'data_date': ForeignInvestmentFetcher._t86_date,
+                'foreign_data_date': ForeignInvestmentFetcher._t86_date,
                 'timestamp': datetime.now().isoformat()
             }
 
@@ -175,6 +176,44 @@ class ForeignInvestmentFetcher:
 
     _t86_cache = None
     _t86_date = None
+
+    @staticmethod
+    def _fetch_t86_date(date_str: str, headers: Dict) -> Optional[Dict[str, Dict]]:
+        """抓單一日期 T86；無資料（未公布/休市）回 None。"""
+        def find_idx(fields, prefix):
+            for i, f in enumerate(fields):
+                if f.strip().startswith(prefix):
+                    return i
+            return None
+        def to_int(v):
+            try:
+                return int(str(v).replace(',', '').strip())
+            except ValueError:
+                return 0
+        try:
+            resp = requests.get(
+                "https://www.twse.com.tw/rwd/zh/fund/T86",
+                params={'response': 'json', 'date': date_str, 'selectType': 'ALLBUT0999'},
+                headers=headers, timeout=15)
+            data = resp.json() if resp.status_code == 200 else {}
+        except Exception as e:
+            print(f"⚠️ T86 {date_str} 抓取失敗: {e}")
+            return None
+        rows, fields = data.get('data'), data.get('fields')
+        if not rows or not fields:
+            return None
+        i_buy = find_idx(fields, '外陸資買進股數')
+        i_sell = find_idx(fields, '外陸資賣出股數')
+        i_net = find_idx(fields, '外陸資買賣超股數')
+        if i_net is None:
+            i_net = find_idx(fields, '外資買賣超')
+        if i_net is None:
+            print(f"⚠️ T86 欄位格式改變，找不到外資買賣超欄位: {fields}")
+            return None
+        return {str(r[0]).strip(): {
+            'buy': to_int(r[i_buy]) // 1000 if i_buy is not None else 0,
+            'sell': to_int(r[i_sell]) // 1000 if i_sell is not None else 0,
+            'net': to_int(r[i_net]) // 1000} for r in rows}
 
     @staticmethod
     def _get_t86_table() -> Optional[Dict[str, Dict]]:
@@ -202,6 +241,33 @@ class ForeignInvestmentFetcher:
                 return int(str(v).replace(',', '').strip())
             except ValueError:
                 return 0
+
+        # 盤後賽跑修復：平日 15:00 後（16:00 監控）要求當日 T86，
+        # 證交所約 16:10 前後公布，未公布就等到上限（預設 17:00）再退回最近一日。
+        # 盤中（15:00 前）維持抓最近一日，日期由 data_date/foreign_data_date 標明。
+        import os
+        deadline_hm = os.getenv('T86_WAIT_DEADLINE', '17:00')
+        poll_sec = int(os.getenv('T86_WAIT_POLL_SEC', '60'))
+        try:
+            dh, dm = (int(x) for x in deadline_hm.split(':'))
+        except Exception:
+            dh, dm = 17, 0
+        deadline = tw_now.replace(hour=dh, minute=dm, second=0, microsecond=0)
+        if tw_now.weekday() < 5 and tw_now.hour >= 15 and tw_now < deadline:
+            today_str = tw_now.strftime('%Y%m%d')
+            while True:
+                table = ForeignInvestmentFetcher._fetch_t86_date(today_str, headers)
+                if table:
+                    ForeignInvestmentFetcher._t86_cache = table
+                    ForeignInvestmentFetcher._t86_date = today_str
+                    print(f"✅ T86 外資資料日期: {today_str}（{len(table)} 檔，當日已公布）")
+                    return table
+                now = datetime.now(timezone(timedelta(hours=8)))
+                if now >= deadline:
+                    print(f"⚠️ T86 當日資料等到 {deadline_hm} 仍未公布，退回最近一日並標明日期")
+                    break
+                print(f"⏳ T86 當日資料尚未公布，{poll_sec} 秒後重試（上限 {deadline_hm}）")
+                time.sleep(min(poll_sec, max(1, int((deadline - now).total_seconds()))))
 
         for back in range(0, 8):
             d = tw_now - timedelta(days=back)
