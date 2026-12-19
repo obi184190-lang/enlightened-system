@@ -86,7 +86,7 @@ TELEGRAM_CAPTION_LIMIT = 1024     # sendVideo caption 上限
 MACRO_TABLE = 'daily_macro_reports'
 SIGNALS_TABLE = 'stock_monitor_signals'
 SIGNAL_SELECT = ('stock_code,stock_name,signal,confidence,price,ma20,ma50,rsi,macd_status,'
-                 'vol_ratio,foreign_net_buy,chip_rating,data_date,target_price,stop_loss,updated_at')
+                 'vol_ratio,foreign_net_buy,chip_rating,data_date,foreign_data_date,target_price,stop_loss,updated_at')
 # 最新交易日 BUY 訊號要藏起來的欄位（price 即進場價；ma20/ma50 會讓人反推價位，一併移除）
 PAYWALL_FIELDS = ('price', 'confidence', 'target_price', 'stop_loss', 'ma20', 'ma50')
 
@@ -143,10 +143,25 @@ def fetch_latest_macro() -> Optional[Dict]:
 
 
 def fetch_signals() -> List[Dict]:
-    return supabase_get(SIGNALS_TABLE, {
-        'select': SIGNAL_SELECT,
-        'order': 'data_date.desc.nullslast,confidence.desc.nullslast',
-    })
+    try:
+        return supabase_get(SIGNALS_TABLE, {
+            'select': SIGNAL_SELECT,
+            'order': 'data_date.desc.nullslast,confidence.desc.nullslast',
+        })
+    except RuntimeError as e:
+        if 'foreign_data_date' not in str(e):
+            raise
+        # 欄位尚未建：退回舊 select，外資日期未知，文章端會明標未知
+        logger.warning('⚠️ stock_monitor_signals 缺 foreign_data_date 欄位，請執行 schema.sql alter')
+        return supabase_get(SIGNALS_TABLE, {
+            'select': SIGNAL_SELECT.replace('foreign_data_date,', ''),
+            'order': 'data_date.desc.nullslast,confidence.desc.nullslast',
+        })
+
+
+def foreign_data_date_of(signals: List[Dict]) -> Optional[str]:
+    dates = [str(s['foreign_data_date'])[:10] for s in signals if s.get('foreign_data_date')]
+    return max(dates) if dates else None
 
 
 # ── LLM（OpenAI / 相容端點）─────────────────────────────────────
@@ -522,6 +537,7 @@ EVENING_SYSTEM = f"""你是台股量化分析的 SEO / GEO（生成式引擎最�
 - 數據是「每檔一行」，每一行只屬於該檔股票：引用某檔的數字時，只能取自那一檔自己的那一行，不可把別檔的數字寫到這一檔。
 - 外資買賣超單位是「張」（+ 為買超、- 為賣超），一律寫「X 張」，絕對不可寫成元、萬元或億元。
 - 外資合計、檔數統計已由系統算好並附在數據最後：要提合計只能照抄，不可自行加總或計算任何數字。
+- 外資資料日期以數據標示為準：若外資日期早於交易日，必須明寫「外資資料為 X 月 X 日」，不可寫成當日外資。
 - RSI 判讀一律依數據中括號內的判讀（≥70 超買、≤30 超賣、其餘為中性），不可自行改判。
 - chip_rating 中文一律寫「籌碼評級」，不可寫成「芯片評級」或其他譯名。
 - 開頭第一段用 2~3 句直接回答「今天台股量化訊號重點是什麼」（GEO 友善的結論先行）。
@@ -687,8 +703,16 @@ def foreign_totals(rows: List[Dict]) -> Dict[str, int]:
             'buy_count': sum(1 for v in vals if v > 0), 'sell_count': sum(1 for v in vals if v < 0)}
 
 
-def build_evening_input(latest: str, rows: List[Dict], stats: Dict, totals: Dict) -> str:
-    lines = [f'交易日：{latest}', '', '【監控數據：每檔一行，已脫敏】']
+def build_evening_input(latest: str, rows: List[Dict], stats: Dict, totals: Dict,
+                        foreign_date: Optional[str] = None) -> str:
+    if foreign_date and foreign_date[:10] == latest:
+        fline = f'外資資料日期：{foreign_date[:10]}（與交易日相同）'
+    elif foreign_date:
+        fline = (f'外資資料日期：{foreign_date[:10]}（早於交易日 {latest}，'
+                 '文章必須明標此日期，不可寫成當日外資）')
+    else:
+        fline = '外資資料日期：未知（文章不可宣稱外資為當日資料）'
+    lines = [f'交易日：{latest}', fline, '', '【監控數據：每檔一行，已脫敏】']
     lines += [f'- {format_stock_line(r)}' for r in rows]
     lines += ['', '【系統已算好的統計：要提合計只能照抄】',
               f"- 追蹤 {stats['total']} 檔，當日 BUY 訊號 {stats['buy']} 檔、其餘 {stats['total'] - stats['buy']} 檔",
@@ -803,12 +827,30 @@ def run_evening() -> int:
         logger.info(f'ℹ️ {path.name} 已存在（休市日或重跑），略過')
         return 0
 
+    # 盤後賽跑修復：16:15 產文時 16:00 監控可能還在等當日 T86 公布，
+    # 若外資日期早於交易日且未到上限（預設 17:00），等監控寫入當日外資再產文；
+    # 等不到就照常產文，但 build_evening_input 會明標外資日期。
+    import time as _time
+    deadline_hm = os.getenv('T86_WAIT_DEADLINE', '17:00')
+    try:
+        dh, dm = (int(x) for x in deadline_hm.split(':'))
+    except Exception:
+        dh, dm = 17, 0
+    while foreign_data_date_of(signals) != latest:
+        now = datetime.now(TW_TZ)
+        if now.weekday() >= 5 or now.hour < 15 or now >= now.replace(hour=dh, minute=dm, second=0, microsecond=0):
+            break
+        logger.info(f'⏳ 外資資料尚未更新到 {latest}，等監控寫入（上限 {deadline_hm}）')
+        _time.sleep(60)
+        signals = fetch_signals()
+        latest = latest_trading_date(signals) or latest
+
     rows, hidden = redact_signals(signals, latest)
     stats = {'total': len(rows), 'buy': sum(1 for r in rows if r.get('signal') == 'BUY'
                                             and str(r.get('data_date'))[:10] == latest)}
     logger.info(f'📊 {latest}：{stats["total"]} 檔，BUY {stats["buy"]} 檔（已脫敏）')
     totals = foreign_totals(rows)
-    user = build_evening_input(latest, rows, stats, totals)
+    user = build_evening_input(latest, rows, stats, totals, foreign_data_date_of(signals))
     data = call_llm(EVENING_SYSTEM, user, temperature=0.3)
     revised = False
     reasons = revision_reasons(data)

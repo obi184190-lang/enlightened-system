@@ -33,7 +33,7 @@ SIGNALS_TABLE = 'stock_monitor_signals'
 SIGNAL_COLUMNS = (
     'stock_code', 'stock_name', 'signal', 'confidence', 'price', 'ma20', 'ma50',
     'rsi', 'macd_status', 'vol_ratio', 'foreign_net_buy', 'chip_rating',
-    'data_date', 'target_price', 'stop_loss', 'updated_at',
+    'data_date', 'foreign_data_date', 'target_price', 'stop_loss', 'updated_at',
 )
 
 
@@ -169,6 +169,7 @@ def upsert_stock_signals(signals: Iterable[Dict]) -> bool:
             continue
         row['stock_code'] = str(row['stock_code'])
         row['data_date'] = _iso_date(row['data_date'])
+        row['foreign_data_date'] = _iso_date(row.get('foreign_data_date'))
         row['updated_at'] = row['updated_at'] or now
         rows.append(row)
 
@@ -179,6 +180,15 @@ def upsert_stock_signals(signals: Iterable[Dict]) -> bool:
     try:
         resp = _post(SIGNALS_TABLE, rows, 'resolution=merge-duplicates,return=minimal',
                      on_conflict='stock_code')
+        if resp.status_code == 400 and ('PGRST204' in resp.text or '42703' in resp.text):
+            # foreign_data_date 欄位尚未建（需在 Supabase 執行 schema.sql 的 alter）：
+            # 先拿掉該欄位重送，不讓整批訊號寫入失敗。
+            logger.warning('⚠️ stock_monitor_signals 缺 foreign_data_date 欄位，'
+                           '請執行 supabase/schema.sql 的 alter table；本次先不寫該欄位')
+            for r in rows:
+                r.pop('foreign_data_date', None)
+            resp = _post(SIGNALS_TABLE, rows, 'resolution=merge-duplicates,return=minimal',
+                         on_conflict='stock_code')
         if resp.status_code in (200, 201, 204):
             logger.info(f'✅ {len(rows)} 檔訊號已 upsert 到 Supabase {SIGNALS_TABLE}')
             return True

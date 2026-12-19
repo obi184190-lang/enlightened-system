@@ -26,6 +26,7 @@ create table if not exists public.stock_monitor_signals (
   foreign_net_buy bigint,
   chip_rating     text,
   data_date       date,
+  foreign_data_date date,  -- T86 外資資料日期（可能早於 data_date，勿冒充當日）
   target_price    numeric,
   stop_loss       numeric,
   updated_at      timestamptz not null default now()
@@ -86,3 +87,6 @@ create table if not exists public.swing_positions (
   created_at  timestamptz not null default now()
 );
 alter table public.swing_positions enable row level security;
+
+-- 既有資料庫補欄位（可重複執行）
+alter table public.stock_monitor_signals add column if not exists foreign_data_date date;
