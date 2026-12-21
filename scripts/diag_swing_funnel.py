@@ -45,26 +45,15 @@ def scen(**kw):
 
 SCENARIOS = {
     '現行': scen(),
-    '回檔改10~45%': scen(low_base__max_drawdown_from_high=-0.10),
-    '回檔改15~50%': scen(low_base__max_drawdown_from_high=-0.15, low_base__min_drawdown_from_high=-0.50),
     '不要求站上季線': scen(low_base__require_close_above_ma60=False),
-    'ATR改2.0%': scen(volatility__min_atr_pct=0.020),
-    '均量改1000張': scen(volatility__min_avg_volume_lots=1000),
-    '均量改500張': scen(volatility__min_avg_volume_lots=500),
-    '取消FCF>0': scen(fundamental__require_positive_fcf=False),
-    'PE改25': scen(fundamental__max_pe=25),
-    'ROE改12%': scen(fundamental__min_roe=0.12),
-    'ROE改10%': scen(fundamental__min_roe=0.10),
-    '籌碼買超天數改2天': scen(chip__min_positive_days=2),
-    '籌碼只看合計買超': scen(chip__min_positive_days=None),
-    '組合A(回檔15%+ATR2%+均量1000)': scen(low_base__max_drawdown_from_high=-0.15,
-                                    volatility__min_atr_pct=0.020, volatility__min_avg_volume_lots=1000),
-    '組合B(A+取消FCF+PE25)': scen(low_base__max_drawdown_from_high=-0.15, volatility__min_atr_pct=0.020,
-                              volatility__min_avg_volume_lots=1000, fundamental__require_positive_fcf=False,
-                              fundamental__max_pe=25),
-    '組合C(B+ROE12%+籌碼2天)': scen(low_base__max_drawdown_from_high=-0.15, volatility__min_atr_pct=0.020,
-                               volatility__min_avg_volume_lots=1000, fundamental__require_positive_fcf=False,
-                               fundamental__max_pe=25, fundamental__min_roe=0.12, chip__min_positive_days=2),
+    'D(不要求季線+均量1000)': scen(low_base__require_close_above_ma60=False, volatility__min_avg_volume_lots=1000),
+    'D+均量改500': scen(low_base__require_close_above_ma60=False, volatility__min_avg_volume_lots=500),
+    'D+ROE12%': scen(low_base__require_close_above_ma60=False, volatility__min_avg_volume_lots=1000,
+                     fundamental__min_roe=0.12),
+    'D+取消FCF': scen(low_base__require_close_above_ma60=False, volatility__min_avg_volume_lots=1000,
+                    fundamental__require_positive_fcf=False),
+    'D+季線改月線(收盤>=MA20)': scen(low_base__require_close_above_ma60=False, volatility__min_avg_volume_lots=1000,
+                               low_base__ignition_min_vol_ratio=99),
 }
 
 
@@ -269,7 +258,7 @@ def main():
         months = months or ((last_day - BT_FROM).days / 30.4)
         pf = r[r > 0].sum() / -r[r <= 0].sum() if (r <= 0).any() else float('inf')
         md.append(f"| {k} | {len(t)} | {len(t) / months:.1f} | {(r > 0).mean():.0%} | {r.mean():+.2%} | {r.median():+.2%} | {pf:.2f} | {r.min():+.1%} | {int((r >= 0.3).sum())} |")
-        t.to_csv(OUT / f'trades_{k}.csv', index=False, encoding='utf-8-sig')
+        t.to_csv(OUT / f'trades_{abs(hash(k))}.csv', index=False, encoding='utf-8-sig')
     md += ['', '註：回測用今日財報篩基本面（前視偏誤）、只含目前仍上市股（存活者偏誤）；籌碼條件沒有歷史 T86 未納入，實際推送數會比技術+基本面再少。']
     text = '\n'.join(md)
     (OUT / 'summary.md').write_text(text, encoding='utf-8')
