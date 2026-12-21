@@ -316,9 +316,15 @@ def evaluate(stock_code: str, hist: pd.DataFrame, cfg: Dict,
         checks.append({'name': '低基期', 'ok': False, 'detail': '日線不足 120 天，無法判斷基期'})
     else:
         c = hist['Close'].iloc[-1]
-        detail = (f"距52週高點{last['drawdown_from_high']:+.0%}、"
+        lb = cfg['low_base']
+        dd_lo, dd_hi = lb.get('min_drawdown_from_high'), lb.get('max_drawdown_from_high')
+        dd_thr = (f"（門檻 {dd_hi:+.0%}~{dd_lo:+.0%}）"
+                  if dd_lo is not None and dd_hi is not None else '')
+        ign = lb.get('ignition_min_vol_ratio')
+        ign_thr = f"（點火門檻 ≥{ign} 或站上月線）" if ign is not None else ''
+        detail = (f"距52週高點{last['drawdown_from_high']:+.1%}{dd_thr}、"
                   f"{'站上' if c >= last['ma60'] else '跌破'}季線、"
-                  f"{'站上' if c >= last['ma20'] else '跌破'}月線、量比{last['vol_ratio']:.1f}")
+                  f"{'站上' if c >= last['ma20'] else '跌破'}月線、量比{last['vol_ratio']:.1f}{ign_thr}")
         checks.append({'name': '低基期', 'ok': bool(last['low_base_ok']), 'detail': detail})
 
     # 2. 基本面
@@ -333,14 +339,14 @@ def evaluate(stock_code: str, hist: pd.DataFrame, cfg: Dict,
                 parts.append('ROE無資料')
             else:
                 subs.append(roe >= fc['min_roe'])
-                parts.append(f"ROE {roe:.1%}")
+                parts.append(f"ROE {roe:.1%}（門檻 ≥{fc['min_roe']:.0%}）")
         if fc.get('require_positive_fcf'):
             if fcf is None:
                 subs.append(missing)
                 parts.append('FCF無資料')
             else:
                 subs.append(fcf > 0)
-                parts.append(f"FCF {fcf / 1e8:+,.1f}億")
+                parts.append(f"FCF {fcf / 1e8:+,.1f}億（門檻 >0）")
         for key, label in (('pe', 'PE'), ('pb', 'PB')):
             limit = fc.get(f'max_{key}')
             if limit is None:
@@ -351,7 +357,7 @@ def evaluate(stock_code: str, hist: pd.DataFrame, cfg: Dict,
                 parts.append(f'{label}無資料')
             else:
                 subs.append(0 < v <= limit)  # 虧損（PE<=0）也不收
-                parts.append(f"{label} {v:.1f}")
+                parts.append(f"{label} {v:.1f}（門檻 ≤{limit:g}）")
         ok = False if False in subs else (None if None in subs else True)
         checks.append({'name': '基本面', 'ok': ok, 'detail': '、'.join(parts) or '未啟用'})
 
@@ -371,19 +377,42 @@ def evaluate(stock_code: str, hist: pd.DataFrame, cfg: Dict,
                 ok &= pos_days >= cc['min_positive_days']
             who = '+'.join({'foreign': '外資', 'trust': '投信', 'dealer': '自營'}[i] for i in cc['investors'])
             checks.append({'name': '籌碼', 'ok': bool(ok),
-                           'detail': f"{who}近{len(chip_series)}日 {total:+,}張、買超{pos_days}天"})
+                           'detail': f"{who}近{len(chip_series)}日 {total:+,}張"
+                                     f"（門檻 >{cc.get('min_net_lots')}張）、"
+                                     f"買超{pos_days}天（門檻 ≥{cc.get('min_positive_days')}天）"})
 
     # 4. 排除牛皮 / 流動性 / 價格帶
     if pd.isna(last['atr_pct']):
         checks.append({'name': '股性', 'ok': False, 'detail': '資料不足'})
     else:
+        vol = cfg['volatility']
         checks.append({'name': '股性', 'ok': bool(last['volatility_ok']),
-                       'detail': f"ATR {last['atr_pct']:.1%}、5日均量{last['avg_volume_lots']:,.0f}張、"
-                                 f"股價{hist['Close'].iloc[-1]:.1f}"})
+                       'detail': f"ATR {last['atr_pct']:.1%}（門檻 ≥{(vol.get('min_atr_pct') or 0):.1%}）、"
+                                 f"5日均量{last['avg_volume_lots']:,.0f}張"
+                                 f"（門檻 ≥{vol.get('min_avg_volume_lots')}張）、"
+                                 f"股價{hist['Close'].iloc[-1]:.1f}"
+                                 f"（門檻 {vol.get('min_price')}~{vol.get('max_price')}）"})
 
     passed = all(c['ok'] is not False for c in checks)
     marks = ' '.join(f"{c['name']}{'✓' if c['ok'] else ('?' if c['ok'] is None else '✗')}" for c in checks)
     return {'passed': passed, 'checks': checks, 'summary': marks}
+
+
+def near_miss_failed_check(result: Dict) -> Optional[Dict]:
+    """四層恰好一層失敗（其餘通過，含缺資料放行的 None）時回傳失敗那層，否則 None。
+
+    四層全過（passed）與差兩層以上都回 None；失敗原因是資料缺失
+    （detail 含「無資料」/「不足」）也回 None——那是資料缺口，
+    不是「差一點」，列出來只會誤導。
+    """
+    checks = result.get('checks') or []
+    failed = [c for c in checks if c.get('ok') is False]
+    if len(checks) != 4 or len(failed) != 1:
+        return None
+    detail = failed[0].get('detail') or ''
+    if ('無資料' in detail or '不足' in detail) and '門檻' not in detail:
+        return None
+    return failed[0]
 
 
 def format_block(result: Dict) -> str:

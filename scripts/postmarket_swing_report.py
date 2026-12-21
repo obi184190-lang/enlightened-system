@@ -45,6 +45,8 @@ TW_TZ = timezone(timedelta(hours=8))
 ENTRY_LOOKBACK = 20     # 觸價進場 = 近 20 日最高價 + 1 檔
 LIMIT_TICKS = 2         # 觸價後限價 = 觸價 + 2 檔
 TOP_N = 5               # 報告顯示評分前 5 名，供人工拍板
+NEAR_MISS_TOP_N = 5     # 差一點名單（過三層、差一層）顯示前 5 名
+NEAR_MISS_EVAL_LIMIT = 100  # 技術面差一層者第二輪補抓基本面的上限（依接近門檻排序）
 SWING_TOP_N = 20        # 另保留評分前 20 名寫入監控訊號表（signal=SWING），供 Capafy 查詢
 TELEGRAM_LIMIT = 3900
 
@@ -112,16 +114,37 @@ def scan_market(rules: rr.RiskRules, cfg: Dict, skip_codes: List[str]) -> Dict:
     stocks = sniper.get_all_tw_tickers()
     print(f'📋 全市場 {len(stocks)} 檔上市櫃普通股，開始四層漏斗...')
     chips = swing_filter.ChipHistory(days=int(cfg['chip'].get('lookback_days') or 5))
-    hits = []
+    hits, near_misses, near_candidates = [], [], []
     for i, st in enumerate(stocks):
         if st['code'] in skip_codes:
             continue
-        res = sniper.analyze_stock(st, cfg, chips, rules)
+        res = sniper.analyze_stock(st, cfg, chips, rules,
+                                   near_misses=near_misses,
+                                   near_miss_candidates=near_candidates)
         if res:
             hits.append(res)
             print(f"✨ 命中 {res['name']}({res['code']}) 評分 {res['score']}")
         if (i + 1) % 50 == 0:  # 避免 Yahoo Finance 限流
             time.sleep(1.5)
+    # 第二輪：技術面恰好差一層者補抓基本面/籌碼，確認是否只差這一層。
+    # 依接近門檻排序取上限，避免全市場多抓基本面拖慢/觸發限流；命中掃描已先完成不受影響。
+    near_candidates.sort(key=lambda c: c['penalty'])
+    eval_candidates = near_candidates[:NEAR_MISS_EVAL_LIMIT]
+    if len(near_candidates) > len(eval_candidates):
+        print(f"ℹ️ 技術面差一層候選 {len(near_candidates)} 檔，"
+              f"只補評估最接近門檻的 {len(eval_candidates)} 檔")
+    for i, cand in enumerate(eval_candidates):
+        entry = sniper.evaluate_near_miss_candidate(cand['stock_info'], cfg, chips)
+        if entry:
+            near_misses.append(entry)
+        if (i + 1) % 50 == 0:
+            time.sleep(1.5)
+    hit_codes = {h['code'] for h in hits}
+    near_misses = [n for n in near_misses if n['code'] not in hit_codes]
+    near_misses.sort(key=lambda r: r['score'], reverse=True)
+    near_top = near_misses[:NEAR_MISS_TOP_N]
+    for n in near_top:
+        print(f"🔍 差一點 {n['name']}({n['code']}) 差在{n['failed_layer']}：{n['failed_detail']}")
     ranked = sorted(hits, key=lambda r: r['score'], reverse=True)
     top = ranked[:TOP_N]
     for row in top:
@@ -129,7 +152,7 @@ def scan_market(rules: rr.RiskRules, cfg: Dict, skip_codes: List[str]) -> Dict:
         row['plan'] = entry_plan(rules, hist) if hist is not None and len(hist) >= ENTRY_LOOKBACK else None
     # 報告仍只顯示前 TOP_N；swing_top 保留前 SWING_TOP_N 名供寫入監控訊號表
     return {'scanned': len(stocks), 'hits': len(hits), 'top': top,
-            'swing_top': ranked[:SWING_TOP_N]}
+            'swing_top': ranked[:SWING_TOP_N], 'near_misses': near_top}
 
 
 # ── 海選結果寫入監控訊號表 ───────────────────────────────────────
@@ -246,6 +269,15 @@ def build_report(rules: rr.RiskRules, today: str, holdings: List[Dict], violatio
             size = (f"{plan['shares'] // rules.lot_size} 張（約 {plan['est_cost']:,} 元）"
                     if plan['shares'] else '一張超出每檔預算')
             L.append(f"  觸價 {fmt(plan['trigger'])}（距今 {plan['gap_pct']:+.1%}）｜停損 {fmt(plan['stop_loss_price'])}｜{size}")
+    L.append('')
+
+    # 2b. 差一點名單（過三層、差一層；純資訊，不掛單、不寫入 SWING）
+    near_misses = scan.get('near_misses') or []
+    L.append(f'🔍 差一點名單（過三層、差一層，取前 {len(near_misses)}）')
+    if not near_misses:
+        L.append(' 今日無只差一層的標的')
+    for n, c in enumerate(near_misses, 1):
+        L.append(f"{n}. {c['code']} {c['name']}  收 {fmt(c['close_price'])}｜差在{c['failed_layer']}：{c['failed_detail']}")
     L.append('')
 
     # 3. 條件單參數表
