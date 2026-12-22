@@ -124,8 +124,13 @@ def render_signals(rows: list) -> str:
         out.append(f"- RSI：{_fmt(r.get('rsi'), '.1f')}　MACD：{_fmt(r.get('macd_status'))}"
                    f"　量比：{_fmt(r.get('vol_ratio'), '.2f')}")
         fnb = r.get('foreign_net_buy')
-        out.append(f"- 外資買賣超：{_fmt(fnb, '+,') + ' 張' if fnb is not None else '—'}"
-                   f"　籌碼評級：{_fmt(r.get('chip_rating'))}")
+        fdd = r.get('foreign_data_date')
+        foreign_line = (f"- 外資買賣超：{_fmt(fnb, '+,') + ' 張' if fnb is not None else '—'}"
+                        f"　外資資料日期：{_fmt(fdd)}"
+                        f"　籌碼評級：{_fmt(r.get('chip_rating'))}")
+        if fdd and r.get('data_date') and str(fdd) != str(r.get('data_date')):
+            foreign_line += "（外資為較早日期資料，非資料日期當日）"
+        out.append(foreign_line)
         if r.get('target_price') is not None or r.get('stop_loss') is not None:
             out.append(f"- 目標價：{_fmt(r.get('target_price'), '.2f')}"
                        f"　止損價：{_fmt(r.get('stop_loss'), '.2f')}")
