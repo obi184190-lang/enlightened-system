@@ -642,7 +642,7 @@ on:
 2. **明日波段觀察清單（全市場海選）**：上市櫃約 1,800 檔普通股跑四層漏斗（低基期／基本面／籌碼／股性，`SniperHunter_Core.py` + `swing_filter.py`），取評分前 5 名，並寫入 Supabase `ai_swing_candidates`。掃描約需 30~60 分鐘，訊息約 18:00、最晚 18:30 前送達。
 3. **券商條件單參數表**：觸價進場（近 20 日高點 +1 檔，限價再 +2 檔）、建議張數、硬停損、移動停利，價位已依台股升降單位取整。
 
-參數都不寫死在程式：資金、檔數、停損、移動停利讀 `risk_rules.yaml`；濾網門檻讀 `config/swing_filter.json`。休市日不推送。完整報告另存 Supabase `daily_macro_reports`（session_type = `postmarket_swing`）。
+參數都不寫死在程式：資金、檔數、停損、移動停利讀 `risk_rules.yaml`；濾網門檻讀 `config/swing_filter.json`。休市日不推送。完整報告只送 Telegram；Supabase `daily_macro_reports`（session_type = `postmarket_swing`）開放匿名讀取，只存海選與差一點名單，不含持股、張數與資金。
 
 **持股來源**（repo 是公開的，持股不要寫進檔案）：
 - Supabase `swing_positions`（見 `supabase/schema.sql`，進場時新增一列，出場把 `active` 改 false），或
