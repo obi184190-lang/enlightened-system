@@ -79,3 +79,19 @@ def test_bdi_is_none_when_source_has_no_data(monkeypatch):
     monkeypatch.setitem(__import__('sys').modules, 'yfinance', types.SimpleNamespace(
         Ticker=lambda s: types.SimpleNamespace(history=lambda period: pd.DataFrame({'Close': []}))))
     assert market_data_fetcher.BDIFetcher.get_bdi_index() is None
+
+
+def test_supabase_copy_hides_holdings_and_capital(warroom, monkeypatch):
+    saved = []
+    plan = {'trigger': 52.0, 'limit': 52.1, 'gap_pct': 0.04, 'stop_loss_price': 47.85,
+            'trailing_trigger_price': 59.8, 'shares': 4000, 'est_cost': 208400}
+    hit = {'code': '1234', 'name': '範例股', 'close_price': 50.0, 'score': 80, 'chip_net_lots': 5,
+           'roe_pct': 20, 'pe': 10, 'drawdown_52w_pct': -30, 'atr_pct': 3, 'plan': plan}
+    monkeypatch.setattr(swing, 'scan_market', lambda *a: {
+        'scanned': 1, 'hits': 1, 'top': [hit], 'swing_top': [], 'near_misses': []})
+    monkeypatch.setattr(swing, 'publish_macro_report', lambda text, **k: saved.append(text))
+    assert swing.main() == 0
+    assert '1234 範例股' in saved[0] and '觸價 52' in saved[0]
+    for secret in ('9999', '測試持股', '123.45', '持股', '預算', '208,400', '4 張', '可新增'):
+        assert secret not in saved[0]
+    assert '4 張（約 208,400 元）' in warroom[0]  # Telegram 仍有張數與金額

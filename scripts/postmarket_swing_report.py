@@ -15,7 +15,7 @@
     （repo 是公開的，持股不要寫進 repo）
 
 環境變數（皆為選填）：
-  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY   讀持股、存一份完整報告
+  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY   讀持股、存一份公開版報告（不含持股與資金）
   TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID       推送
   POSITIONS_JSON   [{"stock_code":"2330","entry_price":1000,"shares":1000,"entry_date":"2026-11-20"}]
   ACCOUNT_CAPITAL  總資金，覆蓋 risk_rules.yaml 預設
@@ -225,6 +225,48 @@ def publish_swing_signals(scan: Dict, today: str) -> None:
 _ACTION = {rr.HOLD: '✅ 續抱', rr.STOP_LOSS: '🛑 觸及硬停損', rr.TRAIL_EXIT: '💰 觸及移動停利'}
 
 
+def scan_lines(rules: rr.RiskRules, scan: Dict, show_size: bool = True) -> List[str]:
+    """海選與差一點名單。張數與金額是由總資金算出來的，公開版要用 show_size=False。"""
+    candidates = scan['top']
+    L = []
+    # 2. 全市場海選
+    L.append(f"🎯 明日波段觀察清單｜全市場海選 {scan['scanned']} 檔，通過 {scan['hits']} 檔，取前 {len(candidates)}")
+    if not candidates:
+        L.append(' 今日全市場無標的通過四層漏斗，維持現金觀望')
+    for n, c in enumerate(candidates, 1):
+        chip = f"{c['chip_net_lots']:+,}張" if c['chip_net_lots'] is not None else '無資料'
+        L.append(f"{n}. {c['code']} {c['name']}  收 {fmt(c['close_price'])}（評分 {c['score']}）")
+        L.append(f"  ROE {c['roe_pct']}%｜PE {c['pe']}｜高點回檔 {c['drawdown_52w_pct']}%｜ATR {c['atr_pct']}%｜法人 {chip}")
+        plan = c['plan']
+        if plan:
+            line = f"  觸價 {fmt(plan['trigger'])}（距今 {plan['gap_pct']:+.1%}）｜停損 {fmt(plan['stop_loss_price'])}"
+            if show_size:
+                size = (f"{plan['shares'] // rules.lot_size} 張（約 {plan['est_cost']:,} 元）"
+                        if plan['shares'] else '一張超出每檔預算')
+                line += f'｜{size}'
+            L.append(line)
+    L.append('')
+
+    # 2b. 差一點名單（過三層、差一層；純資訊，不掛單、不寫入 SWING）
+    near_misses = scan.get('near_misses') or []
+    L.append(f'🔍 差一點名單（過三層、差一層，取前 {len(near_misses)}）')
+    if not near_misses:
+        L.append(' 今日無只差一層的標的')
+    for n, c in enumerate(near_misses, 1):
+        L.append(f"{n}. {c['code']} {c['name']}  收 {fmt(c['close_price'])}｜差在{c['failed_layer']}：{c['failed_detail']}")
+    L.append('')
+    return L
+
+
+def build_public_report(rules: rr.RiskRules, today: str, scan: Dict) -> str:
+    """存進 daily_macro_reports 的版本：該表開放匿名讀取，Capafy 也會讀。
+
+    刻意不接收持股參數，之後不管怎麼改都不會把持股帶進來；也不含資金、張數與檔數。
+    """
+    return '\n'.join([f'🌙 盤後波段戰情室 {today}', ''] + scan_lines(rules, scan, show_size=False)
+                     + ['僅為量化篩選結果，不構成投資建議。'])
+
+
 def build_report(rules: rr.RiskRules, today: str, holdings: List[Dict], violations: Dict,
                  scan: Dict, missing: List[str]) -> str:
     candidates = scan['top']
@@ -259,29 +301,8 @@ def build_report(rules: rr.RiskRules, today: str, holdings: List[Dict], violatio
         L.append(f'⚠️ {code} 抓不到股價，請手動確認停損')
     L.append('')
 
-    # 2. 全市場海選
-    L.append(f"🎯 明日波段觀察清單｜全市場海選 {scan['scanned']} 檔，通過 {scan['hits']} 檔，取前 {len(candidates)}")
-    if not candidates:
-        L.append(' 今日全市場無標的通過四層漏斗，維持現金觀望')
-    for n, c in enumerate(candidates, 1):
-        chip = f"{c['chip_net_lots']:+,}張" if c['chip_net_lots'] is not None else '無資料'
-        L.append(f"{n}. {c['code']} {c['name']}  收 {fmt(c['close_price'])}（評分 {c['score']}）")
-        L.append(f"  ROE {c['roe_pct']}%｜PE {c['pe']}｜高點回檔 {c['drawdown_52w_pct']}%｜ATR {c['atr_pct']}%｜法人 {chip}")
-        plan = c['plan']
-        if plan:
-            size = (f"{plan['shares'] // rules.lot_size} 張（約 {plan['est_cost']:,} 元）"
-                    if plan['shares'] else '一張超出每檔預算')
-            L.append(f"  觸價 {fmt(plan['trigger'])}（距今 {plan['gap_pct']:+.1%}）｜停損 {fmt(plan['stop_loss_price'])}｜{size}")
-    L.append('')
-
-    # 2b. 差一點名單（過三層、差一層；純資訊，不掛單、不寫入 SWING）
-    near_misses = scan.get('near_misses') or []
-    L.append(f'🔍 差一點名單（過三層、差一層，取前 {len(near_misses)}）')
-    if not near_misses:
-        L.append(' 今日無只差一層的標的')
-    for n, c in enumerate(near_misses, 1):
-        L.append(f"{n}. {c['code']} {c['name']}  收 {fmt(c['close_price'])}｜差在{c['failed_layer']}：{c['failed_detail']}")
-    L.append('')
+    # 2. 全市場海選與差一點名單
+    L.extend(scan_lines(rules, scan))
 
     # 3. 條件單參數表
     L.append('📋 券商條件單參數表（今晚掛好，盤中不盯盤）')
@@ -418,7 +439,7 @@ def main() -> int:
     sent = send_telegram(report)
     publish_swing_signals(scan, today)
     sniper.save_candidates([{k: v for k, v in c.items() if k != 'plan'} for c in scan['top']])
-    publish_macro_report(report, session_type='postmarket_swing', report_date=today)
+    publish_macro_report(build_public_report(rules, today, scan), session_type='postmarket_swing', report_date=today)
     # 報告沒送到就讓 workflow 失敗、觸發告警；未設定金鑰（本機測試）不算失敗
     if not sent and os.getenv('TELEGRAM_BOT_TOKEN') and os.getenv('TELEGRAM_CHAT_ID'):
         print('❌ Telegram 推送失敗，標記為失敗')
