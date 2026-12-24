@@ -703,6 +703,26 @@ def foreign_totals(rows: List[Dict]) -> Dict[str, int]:
             'buy_count': sum(1 for v in vals if v > 0), 'sell_count': sum(1 for v in vals if v < 0)}
 
 
+def stale_data_rows(rows: List[Dict], latest: str) -> List[Dict]:
+    """核心監控中 data_date 不是交易日的列（價格/技術指標可能是舊資料）。
+
+    SWING 列在盤後海選（17:00）才更新，產文（16:15）時本來就是前一交易日，不算異常。
+    """
+    return [r for r in rows if r.get('signal') != 'SWING'
+            and str(r.get('data_date') or '')[:10] != latest]
+
+
+def stale_data_notice(rows: List[Dict], latest: str) -> str:
+    """非當日資料的明標文字；全部當日則回空字串（不加噪音）。"""
+    stale = stale_data_rows(rows, latest)
+    if not stale:
+        return ''
+    items = '、'.join(
+        f"{stock_label(r)}（資料日 {str(r.get('data_date') or '未知')[:10]}）" for r in stale)
+    return (f'⚠️ 資料日期提醒：以下 {len(stale)} 檔的價格與技術指標資料日不是交易日 {latest}，'
+            f'解讀時請以各檔標示的資料日為準，不可寫成當日數據：{items}')
+
+
 def build_evening_input(latest: str, rows: List[Dict], stats: Dict, totals: Dict,
                         foreign_date: Optional[str] = None) -> str:
     if foreign_date and foreign_date[:10] == latest:
@@ -712,7 +732,11 @@ def build_evening_input(latest: str, rows: List[Dict], stats: Dict, totals: Dict
                  '文章必須明標此日期，不可寫成當日外資）')
     else:
         fline = '外資資料日期：未知（文章不可宣稱外資為當日資料）'
-    lines = [f'交易日：{latest}', fline, '', '【監控數據：每檔一行，已脫敏】']
+    lines = [f'交易日：{latest}', fline]
+    notice = stale_data_notice(rows, latest)
+    if notice:
+        lines.append(notice + '。文章談到這些個股時必須明標其資料日。')
+    lines += ['', '【監控數據：每檔一行，已脫敏】']
     lines += [f'- {format_stock_line(r)}' for r in rows]
     lines += ['', '【系統已算好的統計：要提合計只能照抄】',
               f"- 追蹤 {stats['total']} 檔，當日 BUY 訊號 {stats['buy']} 檔、其餘 {stats['total'] - stats['buy']} 檔",
@@ -781,7 +805,8 @@ def strip_faq_section(body: str) -> str:
     return re.sub(r'(?:\s*\n-{3,}\s*)+$', '', body.rstrip()).rstrip()
 
 
-def build_article(trade_date: str, data: Dict, stats: Dict) -> str:
+def build_article(trade_date: str, data: Dict, stats: Dict,
+                  rows: Optional[List[Dict]] = None) -> str:
     title = str(data.get('title') or f'{trade_date} 台股量化盤後復盤').strip()
     desc = str(data.get('description') or '').strip()
     keywords = [str(k).strip() for k in (data.get('keywords') or []) if str(k).strip()][:8]
@@ -806,7 +831,9 @@ def build_article(trade_date: str, data: Dict, stats: Dict) -> str:
     qa = ['## 常見問題 Q&A']
     for i, f in enumerate(faq, 1):
         qa.append(f'### Q{i}：{str(f["q"]).strip()}\n\n{str(f["a"]).strip()}')
-    return ('\n'.join(fm) + '\n\n' + body + '\n\n' + '\n\n'.join(qa) +
+    notice = stale_data_notice(rows, trade_date) if rows else ''
+    notice_section = f'\n\n## 資料日期提醒\n\n{notice}' if notice else ''
+    return ('\n'.join(fm) + '\n\n' + body + notice_section + '\n\n' + '\n\n'.join(qa) +
             f'\n\n---\n\n> ⚠️ 免責聲明：{DISCLAIMER}\n')
 
 
@@ -865,7 +892,11 @@ def run_evening() -> int:
         except Exception as e:                       # 修正失敗就用原稿，不中斷
             logger.warning(f'⚠️ LLM 修正失敗，沿用原稿：{e}')
     body_chars = body_length(data)
-    article = build_article(latest, data, stats)
+    stale = stale_data_rows(rows, latest)
+    if stale:
+        logger.warning('⚠️ %d 檔 data_date 不是 %s，文章已明標：%s', len(stale), latest,
+                       '、'.join(stock_label(r) for r in stale))
+    article = build_article(latest, data, stats, rows)
     article, leaks = scrub_hidden_numbers(article, hidden)
     if leaks:
         logger.warning(f'⚠️ 文章出現 {leaks} 處付費數字，已替換為「{LOCK}」')
