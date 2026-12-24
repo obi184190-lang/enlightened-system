@@ -74,7 +74,8 @@ class BDIFetcher:
             import yfinance as yf
             
             ticker = yf.Ticker("BDRY")
-            hist = ticker.history(period="5d")
+            # 最新一列可能是尚未收盤的空值（NaN）；先剔除，改用最近一筆有效收盤
+            hist = ticker.history(period="1mo").dropna(subset=['Close'])
             
             if hist.empty:
                 return None

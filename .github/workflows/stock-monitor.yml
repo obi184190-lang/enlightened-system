@@ -1,8 +1,8 @@
 name: Stock Monitor & Trading Bot
 on:
   schedule:
-    # 備援：台北時間平日 09:07 / 12:02 / 16:00（16:00 確保抓到當日最新三大法人籌碼）。主要由 Claude 排程任務準時觸發（見 guard job）
-    - cron: '7 1 * * 1-5'
+    # 備援：台北時間平日 09:35 / 12:02 / 16:00（09:35 避開 Yahoo 報價延遲；16:00 確保抓到當日最新三大法人籌碼）。主要由 Claude 排程任務準時觸發（見 guard job）
+    - cron: '35 1 * * 1-5'
     - cron: '2 4 * * 1-5'
     - cron: '0 8 * * 1-5'
   workflow_dispatch:
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   guard:
-    # 主要由 Claude 排程任務在台北 09:07 / 12:02 / 16:00 以 workflow_dispatch 準時觸發，GitHub 排程只當備援。
+    # 主要由 Claude 排程任務在台北 09:35 / 12:02 / 16:00 以 workflow_dispatch 準時觸發，GitHub 排程只當備援。
     # schedule 觸發時，若比預定時間晚超過 90 分鐘（盤中訊號已過時），或預定時間之後已有成功／進行中的執行，就跳過，避免重複或過時推送
     runs-on: ubuntu-latest
     permissions:
@@ -93,8 +93,8 @@ jobs:
   keepalive:
     # 防止 60 天無 commit 被 GitHub 自動停用排程
     # 改用 GitHub 內建 API 重新啟用本 workflow（重設 60 天計時），不再依賴已被封鎖的第三方 action
-    # 只在每天第一個排程（台北 09:15）執行一次即可
-    if: github.event_name == 'schedule' && github.event.schedule == '7 1 * * 1-5'
+    # 只在每天第一個排程（台北 09:35）執行一次即可
+    if: github.event_name == 'schedule' && github.event.schedule == '35 1 * * 1-5'
     runs-on: ubuntu-latest
     permissions:
       actions: write
