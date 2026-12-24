@@ -424,3 +424,43 @@ def test_normalize_macro_markdown_today_wording():
     # 盤後波段的正確用詞不被誤改
     assert '明日波段觀察清單' in out
     assert mce.normalize_macro_markdown('') == ''
+
+
+def _article_data():
+    return {'title': 't', 'description': 'd', 'keywords': [],
+            'body_markdown': '## 重點\n內文',
+            'faq': [{'q': f'問題{i}', 'a': f'回答{i}'} for i in range(1, 4)]}
+
+
+def test_stale_data_rows_excludes_swing():
+    rows = [
+        {'stock_code': '2412', 'stock_name': '中華電', 'signal': 'BUY', 'data_date': '2026-12-22'},
+        {'stock_code': '2330', 'stock_name': '台積電', 'signal': 'HOLD', 'data_date': '2026-12-23'},
+        {'stock_code': '4541', 'stock_name': '晟田', 'signal': 'SWING', 'data_date': '2026-12-22'},
+        {'stock_code': '2317', 'stock_name': '鴻海', 'signal': 'HOLD', 'data_date': None},
+    ]
+    stale = mce.stale_data_rows(rows, '2026-12-23')
+    assert [r['stock_code'] for r in stale] == ['2412', '2317']
+    notice = mce.stale_data_notice(rows, '2026-12-23')
+    assert '中華電(2412)（資料日 2026-12-22）' in notice
+    assert '鴻海(2317)（資料日 未知）' in notice
+    assert '不可寫成當日數據' in notice
+    assert mce.stale_data_notice(rows[1:3], '2026-12-23') == ''
+
+
+def test_evening_input_and_article_label_stale_data():
+    rows = [{'stock_code': '2412', 'stock_name': '中華電', 'signal': 'BUY',
+             'data_date': '2026-12-22', 'foreign_net_buy_lots': 933,
+             'chip_rating': '略為看好', 'rsi': 65.29, 'macd_status': 'bullish',
+             'vol_ratio': 0.4, 'confidence': 0.67}]
+    totals = {'buy': 933, 'sell': 0, 'net': 933, 'buy_count': 1, 'sell_count': 0}
+    text = mce.build_evening_input('2026-12-23', rows, {'total': 1, 'buy': 0}, totals,
+                                   '2026-12-23')
+    assert '資料日期提醒' in text and '必須明標其資料日' in text
+    md = mce.build_article('2026-12-23', _article_data(), {'total': 1, 'buy': 0}, rows)
+    assert '## 資料日期提醒' in md
+    assert '中華電(2412)（資料日 2026-12-22）' in md
+    # 全部當日時不加提醒段落
+    fresh = [dict(rows[0], data_date='2026-12-23')]
+    md2 = mce.build_article('2026-12-23', _article_data(), {'total': 1, 'buy': 1}, fresh)
+    assert '資料日期提醒' not in md2
