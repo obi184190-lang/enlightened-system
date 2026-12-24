@@ -12,7 +12,7 @@ description: 開明體系台股資訊查詢。當使用者詢問今日／最新�
 | 資料表 | 內容 | 更新時間（台北） |
 |---|---|---|
 | `daily_macro_reports` | 《國際台股聯動日報》完整 Markdown（report_date, session_type, full_markdown） | 平日約 06:15 |
-| `stock_monitor_signals` | 各監控股票最新訊號，每檔一列（以 stock_code 為鍵）：台灣50核心清單（signal=BUY/HOLD）＋盤後海選前段（signal=SWING） | 核心清單平日 09:07 / 12:02 / 16:00；海選名單平日盤後約 17:00 後 |
+| `stock_monitor_signals` | 各監控股票最新訊號，每檔一列（以 stock_code 為鍵）：台灣50核心清單（signal=BUY/HOLD）＋盤後海選前段（signal=SWING） | 核心清單平日 09:35 / 12:02 / 16:00；海選名單平日盤後約 17:00 後 |
 
 ## 環境需求
 

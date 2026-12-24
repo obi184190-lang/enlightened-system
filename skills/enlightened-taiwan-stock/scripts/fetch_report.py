@@ -184,7 +184,7 @@ def main(argv=None) -> int:
             symbol = args.symbol.strip().upper().removesuffix('.TW')
             print(render_not_monitored(symbol, monitored_codes()))
         else:
-            print('查無監控訊號資料。可能是當日監控尚未執行（平日 09:07／12:02／16:00 更新），'
+            print('查無監控訊號資料。可能是當日監控尚未執行（平日 09:35／12:02／16:00 更新），'
                   '或資料表尚無紀錄；請稍後再試。')
         return 0
     print(json.dumps(rows, ensure_ascii=False, indent=2) if args.json else render_signals(rows))

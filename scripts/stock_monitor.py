@@ -5,6 +5,7 @@
 Phase 5.2.3: 整合 BDI + 外資籌碼
 """
 
+import math
 import os
 import sys
 import requests
@@ -16,7 +17,7 @@ import json
 from pathlib import Path
 import logging
 
-from supabase_publisher import upsert_stock_signals
+from supabase_publisher import build_headers, normalize_supabase_url, upsert_stock_signals
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 
@@ -205,8 +206,94 @@ def fetch_stock_data(stock_code: str) -> Optional[Dict]:
         return None
 
 
+def fetch_previous_signals(stock_codes: List[str]) -> Dict[str, Dict]:
+    """讀取上一輪各檔訊號（stock_monitor_signals），須在本輪 upsert 覆蓋前呼叫。
+
+    讀取失敗只記警告並回傳空 dict，不影響推播。
+    """
+    key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_ANON_KEY
+    if not SUPABASE_URL or not key:
+        return {}
+    try:
+        response = requests.get(
+            f'{normalize_supabase_url(SUPABASE_URL)}/rest/v1/stock_monitor_signals',
+            headers=build_headers(key),
+            params={'select': 'stock_code,signal,confidence,updated_at',
+                    'signal': 'in.(BUY,HOLD)'},
+            timeout=10)
+        if response.status_code != 200:
+            print(f"⚠️ 上一輪訊號讀取失敗: {response.status_code} {response.text[:200]}")
+            return {}
+        wanted = set(stock_codes)
+        return {row['stock_code']: row for row in response.json()
+                if row['stock_code'] in wanted and row.get('confidence') is not None}
+    except Exception as e:
+        print(f"⚠️ 上一輪訊號讀取失敗: {e}")
+        return {}
+
+
+def build_change_lines(results: List[Dict], previous: Dict[str, Dict]) -> List[str]:
+    """「與上次相比」區塊：新進 BUY、掉出 BUY、信心度變動最大的 5 支。"""
+    if not previous:
+        return ['🔄 與上次相比：無法取得上一輪資料']
+
+    title = '🔄 與上次相比'
+    stamps = [str(p['updated_at']) for p in previous.values() if p.get('updated_at')]
+    if stamps:
+        try:
+            last = max(datetime.fromisoformat(s.replace('Z', '+00:00')) for s in stamps)
+            title += f"（上次 {last.astimezone(TW_TZ).strftime('%m/%d %H:%M')}）"
+        except (ValueError, TypeError):
+            pass
+
+    entered, left, moves = [], [], []
+    for r in results:
+        prev = previous.get(r['code'])
+        if not prev:
+            continue
+        if r['signal'] == 'BUY' and prev['signal'] != 'BUY':
+            entered.append(r)
+        elif r['signal'] != 'BUY' and prev['signal'] == 'BUY':
+            left.append(r)
+        before = float(prev['confidence'])
+        if abs(r['confidence'] - before) >= 0.01 - 1e-9:
+            moves.append((r, before))
+
+    if not entered and not left and not moves:
+        return [title, '• 訊號與信心度都沒有變動']
+
+    def names(items):
+        text = '、'.join(f"{r['code']} {r['name']}" for r in items[:10])
+        return (text + (f' 等 {len(items)} 支' if len(items) > 10 else '')) or '無'
+
+    lines = [title, f'• 新進 BUY：{names(entered)}', f'• 掉出 BUY：{names(left)}']
+    if moves:
+        moves.sort(key=lambda m: abs(m[0]['confidence'] - m[1]), reverse=True)
+        lines.append('• 信心度變動最大：')
+        for r, before in moves[:5]:
+            arrow = '↑' if r['confidence'] > before else '↓'
+            lines.append(f"　{arrow} {r['code']} {r['name']} {before:.0%} → {r['confidence']:.0%}")
+    return lines
+
+
+def build_price_date_line(data_dates: List[str], today: str) -> str:
+    """股價日期說明；不是今天的資料就明講，避免把前一交易日收盤當成盤中價。"""
+    dates = [d for d in data_dates if d]
+    if not dates:
+        return ''
+    stale = [d for d in dates if d < today]
+    if not stale:
+        return f'股價日期：{today}'
+    if len(stale) == len(dates):
+        return f'⚠️ 股價為前一交易日收盤（{max(stale)}），尚無今日資料'
+    return f'⚠️ {len(stale)}/{len(dates)} 支尚無今日股價，沿用前一交易日收盤'
+
+
 def save_to_supabase(data: Dict) -> bool:
     """儲存到 Supabase"""
+    # NaN/Infinity 不是合法 JSON，會讓整筆寫入失敗；改存 null
+    data = {k: None if isinstance(v, float) and not math.isfinite(v) else v
+            for k, v in data.items()}
     if not SUPABASE_URL or not SUPABASE_ANON_KEY:
         print("⚠️ Supabase 未配置")
         return False
@@ -323,7 +410,8 @@ def format_message_phase4(stock_code: str, stock_name: str, price: float,
 
 def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
                            version: str = '', missing_codes: List[str] = None,
-                           rate_limit_detected: bool = None, foreign_data_date: str = '') -> str:
+                           rate_limit_detected: bool = None, foreign_data_date: str = '',
+                           price_date_line: str = '', change_lines: List[str] = None) -> str:
     """Telegram 摘要（瘦身版）：總覽 + 覆蓋狀況 + BUY 清單 + 信心度前 10 名。
 
     核心清單擴大到 52 支後逐支貼完整技術面會爆長；完整數據寫入 Supabase，
@@ -342,6 +430,8 @@ def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
         lines.append(f'版本: {version}')
     lines.append('')
     lines.append(f'分析 {len(results)}/{total} 支｜BUY 訊號 {len(buys)} 支')
+    if price_date_line:
+        lines.append(price_date_line)
     if foreign_data_date:
         lines.append(f'外資資料日期：{foreign_data_date}')
     missing = list(missing_codes or [])
@@ -360,6 +450,10 @@ def build_telegram_summary(results: List[Dict], total: int, time_str: str = '',
     else:
         lines.append('Yahoo 限流：未知（無法確認）')
     lines.append('')
+
+    if change_lines:
+        lines.extend(change_lines)
+        lines.append('')
 
     lines.append(f'🟢 BUY 訊號（{len(buys)} 支，依信心度排序）')
     if buys:
@@ -528,11 +622,15 @@ def main():
         rate_limit_detected = None
     else:
         rate_limit_detected = False
+    previous = fetch_previous_signals(stock_codes)  # 必須早於下方 upsert
     send_telegram_notification(build_telegram_summary(
         results, len(stock_codes), get_taiwan_time(), version,
         missing_codes=missing_codes, rate_limit_detected=rate_limit_detected,
         foreign_data_date=next((str(r['foreign_data_date']) for r in signal_rows
-                                if r.get('foreign_data_date')), '')))
+                                if r.get('foreign_data_date')), ''),
+        price_date_line=build_price_date_line(
+            [r['data_date'] for r in signal_rows], datetime.now(TW_TZ).strftime('%Y-%m-%d')),
+        change_lines=build_change_lines(results, previous)))
 
     # 各檔最新數據 upsert 到 Supabase（以 stock_code 為衝突鍵）
     if signal_rows:
