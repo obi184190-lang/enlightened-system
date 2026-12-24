@@ -24,7 +24,10 @@
   DRY_RUN=1        只印出訊息，不推送、不寫 Supabase
 """
 
+import contextlib
+import io
 import json
+import logging
 import os
 import sys
 import time
@@ -335,11 +338,39 @@ def send_telegram(text: str) -> bool:
                 print(f'⚠️ Telegram 發送失敗: {r.status_code} {r.text[:200]}')
                 ok = False
         except Exception as e:
-            print(f'❌ Telegram 錯誤: {e}')
+            # 例外訊息可能含帶有 bot token 的網址，只印類型
+            print(f'❌ Telegram 錯誤: {type(e).__name__}')
             ok = False
     if ok:
         print('✅ Telegram 已推送')
     return ok
+
+
+# ── 公開 log 保護 ────────────────────────────────────────────────
+def in_public_log() -> bool:
+    """repo 是公開的，GitHub Actions 的 log 任何人都看得到。"""
+    return os.getenv('GITHUB_ACTIONS') == 'true'
+
+
+@contextlib.contextmanager
+def mute_in_public_log():
+    """處理持股時靜音：抓價失敗的訊息會帶出持股代號。"""
+    if not in_public_log():
+        yield
+        return
+    logging.disable(logging.CRITICAL)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            yield
+    finally:
+        logging.disable(logging.NOTSET)
+
+
+def public_summary(report: str, scan: Dict) -> str:
+    """給公開 log 看的摘要：不含持股、成本、停損價與資金規模。"""
+    top = '、'.join(f"{c['code']} {c['name']}" for c in scan['top']) or '無'
+    return (f"📄 報告已產生（{len(report)} 字）。公開 log 不印全文，完整內容只送 Telegram\n"
+            f"海選 {scan['scanned']} 檔，通過 {scan['hits']} 檔，觀察清單：{top}")
 
 
 # ── 主流程 ───────────────────────────────────────────────────────
@@ -364,12 +395,13 @@ def main() -> int:
         return 0
 
     holdings, missing = [], []
-    for pos in positions:
-        _, hist = swing_filter.fetch_history(pos.code, period='2y')
-        if hist is not None and len(hist):
-            holdings.append(evaluate_holding(rules, pos, hist))
-        else:
-            missing.append(pos.code)
+    with mute_in_public_log():
+        for pos in positions:
+            _, hist = swing_filter.fetch_history(pos.code, period='2y')
+            if hist is not None and len(hist):
+                holdings.append(evaluate_holding(rules, pos, hist))
+            else:
+                missing.append(pos.code)
     violations = rr.position_violations(rules, positions)
 
     scan = scan_market(rules, cfg, held_codes)
@@ -378,15 +410,19 @@ def main() -> int:
         return 1
 
     report = build_report(rules, today, holdings, violations, scan, missing)
-    print('\n' + report)
+    print('\n' + (public_summary(report, scan) if in_public_log() else report))
 
     if os.getenv('DRY_RUN') == '1':
         print('\nℹ️ DRY_RUN=1，不推送、不寫 Supabase')
         return 0
-    send_telegram(report)
+    sent = send_telegram(report)
     publish_swing_signals(scan, today)
     sniper.save_candidates([{k: v for k, v in c.items() if k != 'plan'} for c in scan['top']])
     publish_macro_report(report, session_type='postmarket_swing', report_date=today)
+    # 報告沒送到就讓 workflow 失敗、觸發告警；未設定金鑰（本機測試）不算失敗
+    if not sent and os.getenv('TELEGRAM_BOT_TOKEN') and os.getenv('TELEGRAM_CHAT_ID'):
+        print('❌ Telegram 推送失敗，標記為失敗')
+        return 1
     return 0
 
 

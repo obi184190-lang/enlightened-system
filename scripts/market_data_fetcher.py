@@ -16,53 +16,19 @@ class BDIFetcher:
     @staticmethod
     def get_bdi_index() -> Optional[Dict]:
         """
-        獲取 BDI 指數
+        獲取 BDI 指數（以 BDRY ETF 推估）
         
         Returns:
             {
-                'value': float,          # BDI 指數值
+                'value': float,          # BDI 推估值
                 'change_percent': float, # 漲跌幅 %
                 'level': str,           # 強度等級
                 'timestamp': str        # 抓取時間
             }
         """
-        try:
-            # 方法 1: 使用 Investing.com
-            url = "https://www.investing.com/indices/baltic-dry"
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-            }
-            
-            response = requests.get(url, headers=headers, timeout=10)
-            
-            if response.status_code == 200:
-                # 簡化版：從 HTML 中提取數字
-                text = response.text
-                
-                # 尋找 BDI 數值（這裡需要根據實際 HTML 結構調整）
-                # 備註：實際部署時可能需要用 BeautifulSoup 解析
-                
-                # 暫時返回模擬數據（實際部署時替換）
-                bdi_value = 1876.0  # 實際從網頁抓取
-                change_pct = 2.3    # 實際從網頁抓取
-            else:
-                # 如果主要來源失敗，使用備用方法
-                return BDIFetcher._get_bdi_via_yfinance()
-        
-        except Exception as e:
-            print(f"⚠️ BDI 主要來源失敗: {e}")
-            # 使用備用方法
-            return BDIFetcher._get_bdi_via_yfinance()
-        
-        # 判斷 BDI 強度等級
-        level = BDIFetcher._get_bdi_level(bdi_value)
-        
-        return {
-            'value': bdi_value,
-            'change_percent': change_pct,
-            'level': level,
-            'timestamp': datetime.now().isoformat()
-        }
+        # 沒有可靠的免費 BDI 來源，一律用 BDRY ETF 推估；抓不到就回傳 None，
+        # 訊息會顯示「BDI無數據」，不用寫死的數字假裝有資料
+        return BDIFetcher._get_bdi_via_yfinance()
     
     @staticmethod
     def _get_bdi_via_yfinance() -> Optional[Dict]:

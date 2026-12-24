@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: '只印出報告，不推送 Telegram、不寫 Supabase'
+        description: '試跑：不推送 Telegram、不寫 Supabase（log 公開，只印摘要不印全文）'
         type: boolean
         default: false
       force_run:

@@ -48,6 +48,9 @@ STOCK_NAMES = {}
 # 每輪 main() 開始時清空，只依該輪實際結果彙整覆蓋狀況，不沿用上一輪。
 FETCH_FAILURES = {}
 
+# 本輪 Telegram 推播是否失敗（未設定金鑰不算失敗），供結尾判斷是否讓 workflow 失敗
+NOTIFY_STATUS = {'failed': False}
+
 _RATE_LIMIT_MARKERS = ('429', 'too many requests', 'rate limit', 'rate-limit',
                        'ratelimit', '限流')
 
@@ -337,10 +340,13 @@ def send_telegram_notification(message: str) -> bool:
             return True
         else:
             print(f"⚠️ Telegram 發送失敗: {response.status_code}")
+            NOTIFY_STATUS['failed'] = True
             return False
 
     except Exception as e:
-        print(f"❌ Telegram 錯誤: {e}")
+        # 例外訊息可能含帶有 bot token 的網址，只印類型
+        print(f"❌ Telegram 錯誤: {type(e).__name__}")
+        NOTIFY_STATUS['failed'] = True
         return False
 
 
@@ -524,6 +530,7 @@ def main():
     print("=" * 60)
 
     # 處理每支股票
+    NOTIFY_STATUS['failed'] = False
     FETCH_FAILURES.clear()  # 覆蓋狀況只依本輪實際結果，不沿用上一輪
     results = []
     missing_codes = []
@@ -676,4 +683,9 @@ if __name__ == '__main__':
     # （舊版把計數存在 /tmp，每次 Actions 都是新機器，計數永遠歸零，告警不會觸發）
     if not results:
         print("❌ 本次沒有任何股票取得數據，標記為失敗")
+        sys.exit(1)
+
+    # 摘要沒送到使用者手上就不算成功；資料已先寫入 Supabase，這裡只負責觸發告警
+    if NOTIFY_STATUS['failed']:
+        print("❌ Telegram 摘要發送失敗，標記為失敗")
         sys.exit(1)
